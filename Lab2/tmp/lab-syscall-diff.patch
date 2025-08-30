@@ -1,0 +1,3267 @@
+diff --git a/Makefile b/Makefile
+index ded5bc2..a43b40c 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1,410 +1,412 @@
+-
+-# To compile and run with a lab solution, set the lab name in conf/lab.mk
+-# (e.g., LAB=util).  Run make grade to test solution with the lab's
+-# grade script (e.g., grade-lab-util).
+-
+--include conf/lab.mk
+-
+-K=kernel
+-U=user
+-
+-OBJS = \
+-  $K/entry.o \
+-  $K/kalloc.o \
+-  $K/string.o \
+-  $K/main.o \
+-  $K/vm.o \
+-  $K/proc.o \
+-  $K/swtch.o \
+-  $K/trampoline.o \
+-  $K/trap.o \
+-  $K/syscall.o \
+-  $K/sysproc.o \
+-  $K/bio.o \
+-  $K/fs.o \
+-  $K/log.o \
+-  $K/sleeplock.o \
+-  $K/file.o \
+-  $K/pipe.o \
+-  $K/exec.o \
+-  $K/sysfile.o \
+-  $K/kernelvec.o \
+-  $K/plic.o \
+-  $K/virtio_disk.o
+-
+-OBJS_KCSAN = \
+-  $K/start.o \
+-  $K/console.o \
+-  $K/printf.o \
+-  $K/uart.o \
+-  $K/spinlock.o
+-
+-ifdef KCSAN
+-OBJS_KCSAN += \
+-	$K/kcsan.o
+-endif
+-
+-ifeq ($(LAB),$(filter $(LAB), lock))
+-OBJS += \
+-	$K/stats.o\
+-	$K/sprintf.o
+-endif
+-
+-
+-ifeq ($(LAB),net)
+-OBJS += \
+-	$K/e1000.o \
+-	$K/net.o \
+-	$K/sysnet.o \
+-	$K/pci.o
+-endif
+-
+-
+-# riscv64-unknown-elf- or riscv64-linux-gnu-
+-# perhaps in /opt/riscv/bin
+-#TOOLPREFIX = 
+-
+-# Try to infer the correct TOOLPREFIX if not set
+-ifndef TOOLPREFIX
+-TOOLPREFIX := $(shell if riscv64-unknown-elf-objdump -i 2>&1 | grep 'elf64-big' >/dev/null 2>&1; \
+-	then echo 'riscv64-unknown-elf-'; \
+-	elif riscv64-linux-gnu-objdump -i 2>&1 | grep 'elf64-big' >/dev/null 2>&1; \
+-	then echo 'riscv64-linux-gnu-'; \
+-	elif riscv64-unknown-linux-gnu-objdump -i 2>&1 | grep 'elf64-big' >/dev/null 2>&1; \
+-	then echo 'riscv64-unknown-linux-gnu-'; \
+-	else echo "***" 1>&2; \
+-	echo "*** Error: Couldn't find a riscv64 version of GCC/binutils." 1>&2; \
+-	echo "*** To turn off this error, run 'gmake TOOLPREFIX= ...'." 1>&2; \
+-	echo "***" 1>&2; exit 1; fi)
+-endif
+-
+-QEMU = qemu-system-riscv64
+-
+-CC = $(TOOLPREFIX)gcc
+-AS = $(TOOLPREFIX)gas
+-LD = $(TOOLPREFIX)ld
+-OBJCOPY = $(TOOLPREFIX)objcopy
+-OBJDUMP = $(TOOLPREFIX)objdump
+-
+-CFLAGS = -Wall -Werror -O -fno-omit-frame-pointer -ggdb -gdwarf-2
+-
+-ifdef LAB
+-LABUPPER = $(shell echo $(LAB) | tr a-z A-Z)
+-XCFLAGS += -DSOL_$(LABUPPER) -DLAB_$(LABUPPER)
+-endif
+-
+-CFLAGS += $(XCFLAGS)
+-CFLAGS += -MD
+-CFLAGS += -mcmodel=medany
+-CFLAGS += -ffreestanding -fno-common -nostdlib -mno-relax
+-CFLAGS += -I.
+-CFLAGS += $(shell $(CC) -fno-stack-protector -E -x c /dev/null >/dev/null 2>&1 && echo -fno-stack-protector)
+-
+-ifeq ($(LAB),net)
+-CFLAGS += -DNET_TESTS_PORT=$(SERVERPORT)
+-endif
+-
+-ifdef KCSAN
+-CFLAGS += -DKCSAN
+-KCSANFLAG = -fsanitize=thread
+-endif
+-
+-# Disable PIE when possible (for Ubuntu 16.10 toolchain)
+-ifneq ($(shell $(CC) -dumpspecs 2>/dev/null | grep -e '[^f]no-pie'),)
+-CFLAGS += -fno-pie -no-pie
+-endif
+-ifneq ($(shell $(CC) -dumpspecs 2>/dev/null | grep -e '[^f]nopie'),)
+-CFLAGS += -fno-pie -nopie
+-endif
+-
+-LDFLAGS = -z max-page-size=4096
+-
+-$K/kernel: $(OBJS) $(OBJS_KCSAN) $K/kernel.ld $U/initcode
+-	$(LD) $(LDFLAGS) -T $K/kernel.ld -o $K/kernel $(OBJS) $(OBJS_KCSAN)
+-	$(OBJDUMP) -S $K/kernel > $K/kernel.asm
+-	$(OBJDUMP) -t $K/kernel | sed '1,/SYMBOL TABLE/d; s/ .* / /; /^$$/d' > $K/kernel.sym
+-
+-$(OBJS): EXTRAFLAG := $(KCSANFLAG)
+-
+-$K/%.o: $K/%.c
+-	$(CC) $(CFLAGS) $(EXTRAFLAG) -c -o $@ $<
+-
+-
+-$U/initcode: $U/initcode.S
+-	$(CC) $(CFLAGS) -march=rv64g -nostdinc -I. -Ikernel -c $U/initcode.S -o $U/initcode.o
+-	$(LD) $(LDFLAGS) -N -e start -Ttext 0 -o $U/initcode.out $U/initcode.o
+-	$(OBJCOPY) -S -O binary $U/initcode.out $U/initcode
+-	$(OBJDUMP) -S $U/initcode.o > $U/initcode.asm
+-
+-tags: $(OBJS) _init
+-	etags *.S *.c
+-
+-ULIB = $U/ulib.o $U/usys.o $U/printf.o $U/umalloc.o
+-
+-ifeq ($(LAB),$(filter $(LAB), lock))
+-ULIB += $U/statistics.o
+-endif
+-
+-_%: %.o $(ULIB)
+-	$(LD) $(LDFLAGS) -T $U/user.ld -o $@ $^
+-	$(OBJDUMP) -S $@ > $*.asm
+-	$(OBJDUMP) -t $@ | sed '1,/SYMBOL TABLE/d; s/ .* / /; /^$$/d' > $*.sym
+-
+-$U/usys.S : $U/usys.pl
+-	perl $U/usys.pl > $U/usys.S
+-
+-$U/usys.o : $U/usys.S
+-	$(CC) $(CFLAGS) -c -o $U/usys.o $U/usys.S
+-
+-$U/_forktest: $U/forktest.o $(ULIB)
+-	# forktest has less library code linked in - needs to be small
+-	# in order to be able to max out the proc table.
+-	$(LD) $(LDFLAGS) -N -e main -Ttext 0 -o $U/_forktest $U/forktest.o $U/ulib.o $U/usys.o
+-	$(OBJDUMP) -S $U/_forktest > $U/forktest.asm
+-
+-mkfs/mkfs: mkfs/mkfs.c $K/fs.h $K/param.h
+-	gcc $(XCFLAGS) -Werror -Wall -I. -o mkfs/mkfs mkfs/mkfs.c
+-
+-# Prevent deletion of intermediate files, e.g. cat.o, after first build, so
+-# that disk image changes after first build are persistent until clean.  More
+-# details:
+-# http://www.gnu.org/software/make/manual/html_node/Chained-Rules.html
+-.PRECIOUS: %.o
+-
+-UPROGS=\
+-	$U/_cat\
+-	$U/_echo\
+-	$U/_forktest\
+-	$U/_grep\
+-	$U/_init\
+-	$U/_kill\
+-	$U/_ln\
+-	$U/_ls\
+-	$U/_mkdir\
+-	$U/_rm\
+-	$U/_sh\
+-	$U/_stressfs\
+-	$U/_usertests\
+-	$U/_grind\
+-	$U/_wc\
+-	$U/_zombie\
+-
+-
+-
+-
+-ifeq ($(LAB),$(filter $(LAB), lock))
+-UPROGS += \
+-	$U/_stats
+-endif
+-
+-ifeq ($(LAB),traps)
+-UPROGS += \
+-	$U/_call\
+-	$U/_bttest
+-endif
+-
+-ifeq ($(LAB),lazy)
+-UPROGS += \
+-	$U/_lazytests
+-endif
+-
+-ifeq ($(LAB),cow)
+-UPROGS += \
+-	$U/_cowtest
+-endif
+-
+-ifeq ($(LAB),thread)
+-UPROGS += \
+-	$U/_uthread
+-
+-$U/uthread_switch.o : $U/uthread_switch.S
+-	$(CC) $(CFLAGS) -c -o $U/uthread_switch.o $U/uthread_switch.S
+-
+-$U/_uthread: $U/uthread.o $U/uthread_switch.o $(ULIB)
+-	$(LD) $(LDFLAGS) -N -e main -Ttext 0 -o $U/_uthread $U/uthread.o $U/uthread_switch.o $(ULIB)
+-	$(OBJDUMP) -S $U/_uthread > $U/uthread.asm
+-
+-ph: notxv6/ph.c
+-	gcc -o ph -g -O2 $(XCFLAGS) notxv6/ph.c -pthread
+-
+-barrier: notxv6/barrier.c
+-	gcc -o barrier -g -O2 $(XCFLAGS) notxv6/barrier.c -pthread
+-endif
+-
+-ifeq ($(LAB),pgtbl)
+-UPROGS += \
+-	$U/_pgtbltest
+-endif
+-
+-ifeq ($(LAB),lock)
+-UPROGS += \
+-	$U/_kalloctest\
+-	$U/_bcachetest
+-endif
+-
+-ifeq ($(LAB),fs)
+-UPROGS += \
+-	$U/_bigfile
+-endif
+-
+-
+-
+-ifeq ($(LAB),net)
+-UPROGS += \
+-	$U/_nettests
+-endif
+-
+-UEXTRA=
+-ifeq ($(LAB),util)
+-	UEXTRA += user/xargstest.sh
+-endif
+-
+-
+-fs.img: mkfs/mkfs README $(UEXTRA) $(UPROGS)
+-	mkfs/mkfs fs.img README $(UEXTRA) $(UPROGS)
+-
+--include kernel/*.d user/*.d
+-
+-clean: 
+-	rm -f *.tex *.dvi *.idx *.aux *.log *.ind *.ilg \
+-	*/*.o */*.d */*.asm */*.sym \
+-	$U/initcode $U/initcode.out $K/kernel fs.img \
+-	mkfs/mkfs .gdbinit \
+-        $U/usys.S \
+-	$(UPROGS) \
+-	ph barrier
+-
+-# try to generate a unique GDB port
+-GDBPORT = $(shell expr `id -u` % 5000 + 25000)
+-# QEMU's gdb stub command line changed in 0.11
+-QEMUGDB = $(shell if $(QEMU) -help | grep -q '^-gdb'; \
+-	then echo "-gdb tcp::$(GDBPORT)"; \
+-	else echo "-s -p $(GDBPORT)"; fi)
+-ifndef CPUS
+-CPUS := 3
+-endif
+-ifeq ($(LAB),fs)
+-CPUS := 1
+-endif
+-
+-FWDPORT = $(shell expr `id -u` % 5000 + 25999)
+-
+-QEMUOPTS = -machine virt -bios none -kernel $K/kernel -m 128M -smp $(CPUS) -nographic
+-QEMUOPTS += -global virtio-mmio.force-legacy=false
+-QEMUOPTS += -drive file=fs.img,if=none,format=raw,id=x0
+-QEMUOPTS += -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0
+-
+-ifeq ($(LAB),net)
+-QEMUOPTS += -netdev user,id=net0,hostfwd=udp::$(FWDPORT)-:2000 -object filter-dump,id=net0,netdev=net0,file=packets.pcap
+-QEMUOPTS += -device e1000,netdev=net0,bus=pcie.0
+-endif
+-
+-qemu: $K/kernel fs.img
+-	$(QEMU) $(QEMUOPTS)
+-
+-.gdbinit: .gdbinit.tmpl-riscv
+-	sed "s/:1234/:$(GDBPORT)/" < $^ > $@
+-
+-qemu-gdb: $K/kernel .gdbinit fs.img
+-	@echo "*** Now run 'gdb' in another window." 1>&2
+-	$(QEMU) $(QEMUOPTS) -S $(QEMUGDB)
+-
+-ifeq ($(LAB),net)
+-# try to generate a unique port for the echo server
+-SERVERPORT = $(shell expr `id -u` % 5000 + 25099)
+-
+-server:
+-	python3 server.py $(SERVERPORT)
+-
+-ping:
+-	python3 ping.py $(FWDPORT)
+-endif
+-
+-##
+-##  FOR testing lab grading script
+-##
+-
+-ifneq ($(V),@)
+-GRADEFLAGS += -v
+-endif
+-
+-print-gdbport:
+-	@echo $(GDBPORT)
+-
+-grade:
+-	@echo $(MAKE) clean
+-	@$(MAKE) clean || \
+-          (echo "'make clean' failed.  HINT: Do you have another running instance of xv6?" && exit 1)
+-	./grade-lab-$(LAB) $(GRADEFLAGS)
+-
+-##
+-## FOR web handin
+-##
+-
+-
+-WEBSUB := https://6828.scripts.mit.edu/2022/handin.py
+-
+-handin: tarball-pref myapi.key
+-	@SUF=$(LAB); \
+-	curl -f -F file=@lab-$$SUF-handin.tar.gz -F key=\<myapi.key $(WEBSUB)/upload \
+-	    > /dev/null || { \
+-		echo ; \
+-		echo Submit seems to have failed.; \
+-		echo Please go to $(WEBSUB)/ and upload the tarball manually.; }
+-
+-handin-check:
+-	@if ! test -d .git; then \
+-		echo No .git directory, is this a git repository?; \
+-		false; \
+-	fi
+-	@if test "$$(git symbolic-ref HEAD)" != refs/heads/$(LAB); then \
+-		git branch; \
+-		read -p "You are not on the $(LAB) branch.  Hand-in the current branch? [y/N] " r; \
+-		test "$$r" = y; \
+-	fi
+-	@if ! git diff-files --quiet || ! git diff-index --quiet --cached HEAD; then \
+-		git status -s; \
+-		echo; \
+-		echo "You have uncomitted changes.  Please commit or stash them."; \
+-		false; \
+-	fi
+-	@if test -n "`git status -s`"; then \
+-		git status -s; \
+-		read -p "Untracked files will not be handed in.  Continue? [y/N] " r; \
+-		test "$$r" = y; \
+-	fi
+-
+-UPSTREAM := $(shell git remote -v | grep -m 1 "xv6-labs-2022" | awk '{split($$0,a," "); print a[1]}')
+-
+-tarball: handin-check
+-	git archive --format=tar HEAD | gzip > lab-$(LAB)-handin.tar.gz
+-
+-tarball-pref: handin-check
+-	@SUF=$(LAB); \
+-	git archive --format=tar HEAD > lab-$$SUF-handin.tar; \
+-	git diff $(UPSTREAM)/$(LAB) > /tmp/lab-$$SUF-diff.patch; \
+-	tar -rf lab-$$SUF-handin.tar /tmp/lab-$$SUF-diff.patch; \
+-	gzip -c lab-$$SUF-handin.tar > lab-$$SUF-handin.tar.gz; \
+-	rm lab-$$SUF-handin.tar; \
+-	rm /tmp/lab-$$SUF-diff.patch; \
+-
+-myapi.key:
+-	@echo Get an API key for yourself by visiting $(WEBSUB)/
+-	@read -p "Please enter your API key: " k; \
+-	if test `echo "$$k" |tr -d '\n' |wc -c` = 32 ; then \
+-		TF=`mktemp -t tmp.XXXXXX`; \
+-		if test "x$$TF" != "x" ; then \
+-			echo "$$k" |tr -d '\n' > $$TF; \
+-			mv -f $$TF $@; \
+-		else \
+-			echo mktemp failed; \
+-			false; \
+-		fi; \
+-	else \
+-		echo Bad API key: $$k; \
+-		echo An API key should be 32 characters long.; \
+-		false; \
+-	fi;
+-
+-
+-.PHONY: handin tarball tarball-pref clean grade handin-check
++
++# To compile and run with a lab solution, set the lab name in conf/lab.mk
++# (e.g., LAB=util).  Run make grade to test solution with the lab's
++# grade script (e.g., grade-lab-util).
++
++-include conf/lab.mk
++
++K=kernel
++U=user
++
++OBJS = \
++  $K/entry.o \
++  $K/kalloc.o \
++  $K/string.o \
++  $K/main.o \
++  $K/vm.o \
++  $K/proc.o \
++  $K/swtch.o \
++  $K/trampoline.o \
++  $K/trap.o \
++  $K/syscall.o \
++  $K/sysproc.o \
++  $K/bio.o \
++  $K/fs.o \
++  $K/log.o \
++  $K/sleeplock.o \
++  $K/file.o \
++  $K/pipe.o \
++  $K/exec.o \
++  $K/sysfile.o \
++  $K/kernelvec.o \
++  $K/plic.o \
++  $K/virtio_disk.o
++
++OBJS_KCSAN = \
++  $K/start.o \
++  $K/console.o \
++  $K/printf.o \
++  $K/uart.o \
++  $K/spinlock.o
++
++ifdef KCSAN
++OBJS_KCSAN += \
++	$K/kcsan.o
++endif
++
++ifeq ($(LAB),$(filter $(LAB), lock))
++OBJS += \
++	$K/stats.o\
++	$K/sprintf.o
++endif
++
++
++ifeq ($(LAB),net)
++OBJS += \
++	$K/e1000.o \
++	$K/net.o \
++	$K/sysnet.o \
++	$K/pci.o
++endif
++
++
++# riscv64-unknown-elf- or riscv64-linux-gnu-
++# perhaps in /opt/riscv/bin
++#TOOLPREFIX = 
++
++# Try to infer the correct TOOLPREFIX if not set
++ifndef TOOLPREFIX
++TOOLPREFIX := $(shell if riscv64-unknown-elf-objdump -i 2>&1 | grep 'elf64-big' >/dev/null 2>&1; \
++	then echo 'riscv64-unknown-elf-'; \
++	elif riscv64-linux-gnu-objdump -i 2>&1 | grep 'elf64-big' >/dev/null 2>&1; \
++	then echo 'riscv64-linux-gnu-'; \
++	elif riscv64-unknown-linux-gnu-objdump -i 2>&1 | grep 'elf64-big' >/dev/null 2>&1; \
++	then echo 'riscv64-unknown-linux-gnu-'; \
++	else echo "***" 1>&2; \
++	echo "*** Error: Couldn't find a riscv64 version of GCC/binutils." 1>&2; \
++	echo "*** To turn off this error, run 'gmake TOOLPREFIX= ...'." 1>&2; \
++	echo "***" 1>&2; exit 1; fi)
++endif
++
++QEMU = qemu-system-riscv64
++
++CC = $(TOOLPREFIX)gcc
++AS = $(TOOLPREFIX)gas
++LD = $(TOOLPREFIX)ld
++OBJCOPY = $(TOOLPREFIX)objcopy
++OBJDUMP = $(TOOLPREFIX)objdump
++
++CFLAGS = -Wall -Werror -O -fno-omit-frame-pointer -ggdb -gdwarf-2
++
++ifdef LAB
++LABUPPER = $(shell echo $(LAB) | tr a-z A-Z)
++XCFLAGS += -DSOL_$(LABUPPER) -DLAB_$(LABUPPER)
++endif
++
++CFLAGS += $(XCFLAGS)
++CFLAGS += -MD
++CFLAGS += -mcmodel=medany
++CFLAGS += -ffreestanding -fno-common -nostdlib -mno-relax
++CFLAGS += -I.
++CFLAGS += $(shell $(CC) -fno-stack-protector -E -x c /dev/null >/dev/null 2>&1 && echo -fno-stack-protector)
++
++ifeq ($(LAB),net)
++CFLAGS += -DNET_TESTS_PORT=$(SERVERPORT)
++endif
++
++ifdef KCSAN
++CFLAGS += -DKCSAN
++KCSANFLAG = -fsanitize=thread
++endif
++
++# Disable PIE when possible (for Ubuntu 16.10 toolchain)
++ifneq ($(shell $(CC) -dumpspecs 2>/dev/null | grep -e '[^f]no-pie'),)
++CFLAGS += -fno-pie -no-pie
++endif
++ifneq ($(shell $(CC) -dumpspecs 2>/dev/null | grep -e '[^f]nopie'),)
++CFLAGS += -fno-pie -nopie
++endif
++
++LDFLAGS = -z max-page-size=4096
++
++$K/kernel: $(OBJS) $(OBJS_KCSAN) $K/kernel.ld $U/initcode
++	$(LD) $(LDFLAGS) -T $K/kernel.ld -o $K/kernel $(OBJS) $(OBJS_KCSAN)
++	$(OBJDUMP) -S $K/kernel > $K/kernel.asm
++	$(OBJDUMP) -t $K/kernel | sed '1,/SYMBOL TABLE/d; s/ .* / /; /^$$/d' > $K/kernel.sym
++
++$(OBJS): EXTRAFLAG := $(KCSANFLAG)
++
++$K/%.o: $K/%.c
++	$(CC) $(CFLAGS) $(EXTRAFLAG) -c -o $@ $<
++
++
++$U/initcode: $U/initcode.S
++	$(CC) $(CFLAGS) -march=rv64g -nostdinc -I. -Ikernel -c $U/initcode.S -o $U/initcode.o
++	$(LD) $(LDFLAGS) -N -e start -Ttext 0 -o $U/initcode.out $U/initcode.o
++	$(OBJCOPY) -S -O binary $U/initcode.out $U/initcode
++	$(OBJDUMP) -S $U/initcode.o > $U/initcode.asm
++
++tags: $(OBJS) _init
++	etags *.S *.c
++
++ULIB = $U/ulib.o $U/usys.o $U/printf.o $U/umalloc.o
++
++ifeq ($(LAB),$(filter $(LAB), lock))
++ULIB += $U/statistics.o
++endif
++
++_%: %.o $(ULIB)
++	$(LD) $(LDFLAGS) -T $U/user.ld -o $@ $^
++	$(OBJDUMP) -S $@ > $*.asm
++	$(OBJDUMP) -t $@ | sed '1,/SYMBOL TABLE/d; s/ .* / /; /^$$/d' > $*.sym
++
++$U/usys.S : $U/usys.pl
++	perl $U/usys.pl > $U/usys.S
++
++$U/usys.o : $U/usys.S
++	$(CC) $(CFLAGS) -c -o $U/usys.o $U/usys.S
++
++$U/_forktest: $U/forktest.o $(ULIB)
++	# forktest has less library code linked in - needs to be small
++	# in order to be able to max out the proc table.
++	$(LD) $(LDFLAGS) -N -e main -Ttext 0 -o $U/_forktest $U/forktest.o $U/ulib.o $U/usys.o
++	$(OBJDUMP) -S $U/_forktest > $U/forktest.asm
++
++mkfs/mkfs: mkfs/mkfs.c $K/fs.h $K/param.h
++	gcc $(XCFLAGS) -Werror -Wall -I. -o mkfs/mkfs mkfs/mkfs.c
++
++# Prevent deletion of intermediate files, e.g. cat.o, after first build, so
++# that disk image changes after first build are persistent until clean.  More
++# details:
++# http://www.gnu.org/software/make/manual/html_node/Chained-Rules.html
++.PRECIOUS: %.o
++
++UPROGS=\
++	$U/_cat\
++	$U/_echo\
++	$U/_forktest\
++	$U/_grep\
++	$U/_init\
++	$U/_kill\
++	$U/_ln\
++	$U/_ls\
++	$U/_mkdir\
++	$U/_rm\
++	$U/_sh\
++	$U/_stressfs\
++	$U/_usertests\
++	$U/_grind\
++	$U/_wc\
++	$U/_zombie\
++    $U/_trace\
++    $U/_sysinfotest
++
++
++
++
++ifeq ($(LAB),$(filter $(LAB), lock))
++UPROGS += \
++	$U/_stats
++endif
++
++ifeq ($(LAB),traps)
++UPROGS += \
++	$U/_call\
++	$U/_bttest
++endif
++
++ifeq ($(LAB),lazy)
++UPROGS += \
++	$U/_lazytests
++endif
++
++ifeq ($(LAB),cow)
++UPROGS += \
++	$U/_cowtest
++endif
++
++ifeq ($(LAB),thread)
++UPROGS += \
++	$U/_uthread
++
++$U/uthread_switch.o : $U/uthread_switch.S
++	$(CC) $(CFLAGS) -c -o $U/uthread_switch.o $U/uthread_switch.S
++
++$U/_uthread: $U/uthread.o $U/uthread_switch.o $(ULIB)
++	$(LD) $(LDFLAGS) -N -e main -Ttext 0 -o $U/_uthread $U/uthread.o $U/uthread_switch.o $(ULIB)
++	$(OBJDUMP) -S $U/_uthread > $U/uthread.asm
++
++ph: notxv6/ph.c
++	gcc -o ph -g -O2 $(XCFLAGS) notxv6/ph.c -pthread
++
++barrier: notxv6/barrier.c
++	gcc -o barrier -g -O2 $(XCFLAGS) notxv6/barrier.c -pthread
++endif
++
++ifeq ($(LAB),pgtbl)
++UPROGS += \
++	$U/_pgtbltest
++endif
++
++ifeq ($(LAB),lock)
++UPROGS += \
++	$U/_kalloctest\
++	$U/_bcachetest
++endif
++
++ifeq ($(LAB),fs)
++UPROGS += \
++	$U/_bigfile
++endif
++
++
++
++ifeq ($(LAB),net)
++UPROGS += \
++	$U/_nettests
++endif
++
++UEXTRA=
++ifeq ($(LAB),util)
++	UEXTRA += user/xargstest.sh
++endif
++
++
++fs.img: mkfs/mkfs README $(UEXTRA) $(UPROGS)
++	mkfs/mkfs fs.img README $(UEXTRA) $(UPROGS)
++
++-include kernel/*.d user/*.d
++
++clean: 
++	rm -f *.tex *.dvi *.idx *.aux *.log *.ind *.ilg \
++	*/*.o */*.d */*.asm */*.sym \
++	$U/initcode $U/initcode.out $K/kernel fs.img \
++	mkfs/mkfs .gdbinit \
++        $U/usys.S \
++	$(UPROGS) \
++	ph barrier
++
++# try to generate a unique GDB port
++GDBPORT = $(shell expr `id -u` % 5000 + 25000)
++# QEMU's gdb stub command line changed in 0.11
++QEMUGDB = $(shell if $(QEMU) -help | grep -q '^-gdb'; \
++	then echo "-gdb tcp::$(GDBPORT)"; \
++	else echo "-s -p $(GDBPORT)"; fi)
++ifndef CPUS
++CPUS := 3
++endif
++ifeq ($(LAB),fs)
++CPUS := 1
++endif
++
++FWDPORT = $(shell expr `id -u` % 5000 + 25999)
++
++QEMUOPTS = -machine virt -bios none -kernel $K/kernel -m 128M -smp $(CPUS) -nographic
++QEMUOPTS += -global virtio-mmio.force-legacy=false
++QEMUOPTS += -drive file=fs.img,if=none,format=raw,id=x0
++QEMUOPTS += -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0
++
++ifeq ($(LAB),net)
++QEMUOPTS += -netdev user,id=net0,hostfwd=udp::$(FWDPORT)-:2000 -object filter-dump,id=net0,netdev=net0,file=packets.pcap
++QEMUOPTS += -device e1000,netdev=net0,bus=pcie.0
++endif
++
++qemu: $K/kernel fs.img
++	$(QEMU) $(QEMUOPTS)
++
++.gdbinit: .gdbinit.tmpl-riscv
++	sed "s/:1234/:$(GDBPORT)/" < $^ > $@
++
++qemu-gdb: $K/kernel .gdbinit fs.img
++	@echo "*** Now run 'gdb' in another window." 1>&2
++	$(QEMU) $(QEMUOPTS) -S $(QEMUGDB)
++
++ifeq ($(LAB),net)
++# try to generate a unique port for the echo server
++SERVERPORT = $(shell expr `id -u` % 5000 + 25099)
++
++server:
++	python3 server.py $(SERVERPORT)
++
++ping:
++	python3 ping.py $(FWDPORT)
++endif
++
++##
++##  FOR testing lab grading script
++##
++
++ifneq ($(V),@)
++GRADEFLAGS += -v
++endif
++
++print-gdbport:
++	@echo $(GDBPORT)
++
++grade:
++	@echo $(MAKE) clean
++	@$(MAKE) clean || \
++          (echo "'make clean' failed.  HINT: Do you have another running instance of xv6?" && exit 1)
++	./grade-lab-$(LAB) $(GRADEFLAGS)
++
++##
++## FOR web handin
++##
++
++
++WEBSUB := https://6828.scripts.mit.edu/2022/handin.py
++
++handin: tarball-pref myapi.key
++	@SUF=$(LAB); \
++	curl -f -F file=@lab-$$SUF-handin.tar.gz -F key=\<myapi.key $(WEBSUB)/upload \
++	    > /dev/null || { \
++		echo ; \
++		echo Submit seems to have failed.; \
++		echo Please go to $(WEBSUB)/ and upload the tarball manually.; }
++
++handin-check:
++	@if ! test -d .git; then \
++		echo No .git directory, is this a git repository?; \
++		false; \
++	fi
++	@if test "$$(git symbolic-ref HEAD)" != refs/heads/$(LAB); then \
++		git branch; \
++		read -p "You are not on the $(LAB) branch.  Hand-in the current branch? [y/N] " r; \
++		test "$$r" = y; \
++	fi
++	@if ! git diff-files --quiet || ! git diff-index --quiet --cached HEAD; then \
++		git status -s; \
++		echo; \
++		echo "You have uncomitted changes.  Please commit or stash them."; \
++		false; \
++	fi
++	@if test -n "`git status -s`"; then \
++		git status -s; \
++		read -p "Untracked files will not be handed in.  Continue? [y/N] " r; \
++		test "$$r" = y; \
++	fi
++
++UPSTREAM := $(shell git remote -v | grep -m 1 "xv6-labs-2022" | awk '{split($$0,a," "); print a[1]}')
++
++tarball: handin-check
++	git archive --format=tar HEAD | gzip > lab-$(LAB)-handin.tar.gz
++
++tarball-pref: handin-check
++	@SUF=$(LAB); \
++	git archive --format=tar HEAD > lab-$$SUF-handin.tar; \
++	git diff $(UPSTREAM)/$(LAB) > /tmp/lab-$$SUF-diff.patch; \
++	tar -rf lab-$$SUF-handin.tar /tmp/lab-$$SUF-diff.patch; \
++	gzip -c lab-$$SUF-handin.tar > lab-$$SUF-handin.tar.gz; \
++	rm lab-$$SUF-handin.tar; \
++	rm /tmp/lab-$$SUF-diff.patch; \
++
++myapi.key:
++	@echo Get an API key for yourself by visiting $(WEBSUB)/
++	@read -p "Please enter your API key: " k; \
++	if test `echo "$$k" |tr -d '\n' |wc -c` = 32 ; then \
++		TF=`mktemp -t tmp.XXXXXX`; \
++		if test "x$$TF" != "x" ; then \
++			echo "$$k" |tr -d '\n' > $$TF; \
++			mv -f $$TF $@; \
++		else \
++			echo mktemp failed; \
++			false; \
++		fi; \
++	else \
++		echo Bad API key: $$k; \
++		echo An API key should be 32 characters long.; \
++		false; \
++	fi;
++
++
++.PHONY: handin tarball tarball-pref clean grade handin-check
+diff --git a/answers-syscall.txt b/answers-syscall.txt
+new file mode 100644
+index 0000000..70ff733
+--- /dev/null
++++ b/answers-syscall.txt
+@@ -0,0 +1,22 @@
++本实验旨在通过实际操作来加深对操作系统系统调用机制的理解和应用。具体目标包括使用GDB调试工具进行内核调试、实现自定义系统调用、系统调用跟踪以及系统信息收集等。
++
++- **Using gdb**
++  
++  - **目的**：
++    - 学习使用GDB调试工具来理解和定位Xv6内核中的问题和错误。
++    - 理解函数调用关系，使用GDB进行内核级别调试。
++  - **心得**：通过使用GDB调试Xv6内核，学会了如何设置断点、查看调用堆栈、检查进程结构体，以及分析和解决内核panic的问题。解决GDB符号表加载问题，提升了对内核调试的理解。
++- **System call tracing**
++  
++  - **目的**：
++    - 实现一个新的trace系统调用，以便在调试后续实验时使用。
++    - 修改Xv6内核以在每个系统调用返回时打印出必要信息。
++  - **心得**：
++    实现trace系统调用，加深了对系统调用机制的理解。遇到编译错误和参数获取问题，通过阅读文档和代码逐步解决，提升了内核与用户空间交互的理解。
++- **Sysinfo**
++  
++  - **目的**：
++    - 添加一个sysinfo系统调用，用于收集系统运行信息，包括空闲内存数量和非UNUSED状态的进程数量。
++  
++  - **心得**：
++    通过实现sysinfo系统调用，学会了如何在内核与用户空间之间安全地传递数据。实现过程中遇到的编译错误，通过添加函数声明解决，提升了对内存管理和进程管理的理解。
+\ No newline at end of file
+diff --git a/kernel/defs.h b/kernel/defs.h
+index a3c962b..1cd2e4b 100644
+--- a/kernel/defs.h
++++ b/kernel/defs.h
+@@ -63,6 +63,8 @@ void            ramdiskrw(struct buf*);
+ void*           kalloc(void);
+ void            kfree(void *);
+ void            kinit(void);
++uint64          countMEM(void);   // ���ؿ����ڴ��ֽ���
++uint64          countProc(void);  // ���ص�ǰ��������
+ 
+ // log.c
+ void            initlog(int, struct superblock*);
+diff --git a/kernel/kalloc.c b/kernel/kalloc.c
+index 0699e7e..6c07649 100644
+--- a/kernel/kalloc.c
++++ b/kernel/kalloc.c
+@@ -80,3 +80,16 @@ kalloc(void)
+     memset((char*)r, 5, PGSIZE); // fill with junk
+   return (void*)r;
+ }
++
++uint64 
++countMEM()
++{
++  struct run* p = kmem.freelist;
++  uint64 count = 0;
++  while (p)
++  {
++    count++;
++    p = p->next;
++  }
++  return count * PGSIZE;
++}
+diff --git a/kernel/proc.c b/kernel/proc.c
+index 959b778..6726d85 100644
+--- a/kernel/proc.c
++++ b/kernel/proc.c
+@@ -1,683 +1,708 @@
+-#include "types.h"
+-#include "param.h"
+-#include "memlayout.h"
+-#include "riscv.h"
+-#include "spinlock.h"
+-#include "proc.h"
+-#include "defs.h"
+-
+-struct cpu cpus[NCPU];
+-
+-struct proc proc[NPROC];
+-
+-struct proc *initproc;
+-
+-int nextpid = 1;
+-struct spinlock pid_lock;
+-
+-extern void forkret(void);
+-static void freeproc(struct proc *p);
+-
+-extern char trampoline[]; // trampoline.S
+-
+-// helps ensure that wakeups of wait()ing
+-// parents are not lost. helps obey the
+-// memory model when using p->parent.
+-// must be acquired before any p->lock.
+-struct spinlock wait_lock;
+-
+-// Allocate a page for each process's kernel stack.
+-// Map it high in memory, followed by an invalid
+-// guard page.
+-void
+-proc_mapstacks(pagetable_t kpgtbl)
+-{
+-  struct proc *p;
+-  
+-  for(p = proc; p < &proc[NPROC]; p++) {
+-    char *pa = kalloc();
+-    if(pa == 0)
+-      panic("kalloc");
+-    uint64 va = KSTACK((int) (p - proc));
+-    kvmmap(kpgtbl, va, (uint64)pa, PGSIZE, PTE_R | PTE_W);
+-  }
+-}
+-
+-// initialize the proc table.
+-void
+-procinit(void)
+-{
+-  struct proc *p;
+-  
+-  initlock(&pid_lock, "nextpid");
+-  initlock(&wait_lock, "wait_lock");
+-  for(p = proc; p < &proc[NPROC]; p++) {
+-      initlock(&p->lock, "proc");
+-      p->state = UNUSED;
+-      p->kstack = KSTACK((int) (p - proc));
+-  }
+-}
+-
+-// Must be called with interrupts disabled,
+-// to prevent race with process being moved
+-// to a different CPU.
+-int
+-cpuid()
+-{
+-  int id = r_tp();
+-  return id;
+-}
+-
+-// Return this CPU's cpu struct.
+-// Interrupts must be disabled.
+-struct cpu*
+-mycpu(void)
+-{
+-  int id = cpuid();
+-  struct cpu *c = &cpus[id];
+-  return c;
+-}
+-
+-// Return the current struct proc *, or zero if none.
+-struct proc*
+-myproc(void)
+-{
+-  push_off();
+-  struct cpu *c = mycpu();
+-  struct proc *p = c->proc;
+-  pop_off();
+-  return p;
+-}
+-
+-int
+-allocpid()
+-{
+-  int pid;
+-  
+-  acquire(&pid_lock);
+-  pid = nextpid;
+-  nextpid = nextpid + 1;
+-  release(&pid_lock);
+-
+-  return pid;
+-}
+-
+-// Look in the process table for an UNUSED proc.
+-// If found, initialize state required to run in the kernel,
+-// and return with p->lock held.
+-// If there are no free procs, or a memory allocation fails, return 0.
+-static struct proc*
+-allocproc(void)
+-{
+-  struct proc *p;
+-
+-  for(p = proc; p < &proc[NPROC]; p++) {
+-    acquire(&p->lock);
+-    if(p->state == UNUSED) {
+-      goto found;
+-    } else {
+-      release(&p->lock);
+-    }
+-  }
+-  return 0;
+-
+-found:
+-  p->pid = allocpid();
+-  p->state = USED;
+-
+-  // Allocate a trapframe page.
+-  if((p->trapframe = (struct trapframe *)kalloc()) == 0){
+-    freeproc(p);
+-    release(&p->lock);
+-    return 0;
+-  }
+-
+-  // An empty user page table.
+-  p->pagetable = proc_pagetable(p);
+-  if(p->pagetable == 0){
+-    freeproc(p);
+-    release(&p->lock);
+-    return 0;
+-  }
+-
+-  // Set up new context to start executing at forkret,
+-  // which returns to user space.
+-  memset(&p->context, 0, sizeof(p->context));
+-  p->context.ra = (uint64)forkret;
+-  p->context.sp = p->kstack + PGSIZE;
+-
+-  return p;
+-}
+-
+-// free a proc structure and the data hanging from it,
+-// including user pages.
+-// p->lock must be held.
+-static void
+-freeproc(struct proc *p)
+-{
+-  if(p->trapframe)
+-    kfree((void*)p->trapframe);
+-  p->trapframe = 0;
+-  if(p->pagetable)
+-    proc_freepagetable(p->pagetable, p->sz);
+-  p->pagetable = 0;
+-  p->sz = 0;
+-  p->pid = 0;
+-  p->parent = 0;
+-  p->name[0] = 0;
+-  p->chan = 0;
+-  p->killed = 0;
+-  p->xstate = 0;
+-  p->state = UNUSED;
+-}
+-
+-// Create a user page table for a given process, with no user memory,
+-// but with trampoline and trapframe pages.
+-pagetable_t
+-proc_pagetable(struct proc *p)
+-{
+-  pagetable_t pagetable;
+-
+-  // An empty page table.
+-  pagetable = uvmcreate();
+-  if(pagetable == 0)
+-    return 0;
+-
+-  // map the trampoline code (for system call return)
+-  // at the highest user virtual address.
+-  // only the supervisor uses it, on the way
+-  // to/from user space, so not PTE_U.
+-  if(mappages(pagetable, TRAMPOLINE, PGSIZE,
+-              (uint64)trampoline, PTE_R | PTE_X) < 0){
+-    uvmfree(pagetable, 0);
+-    return 0;
+-  }
+-
+-  // map the trapframe page just below the trampoline page, for
+-  // trampoline.S.
+-  if(mappages(pagetable, TRAPFRAME, PGSIZE,
+-              (uint64)(p->trapframe), PTE_R | PTE_W) < 0){
+-    uvmunmap(pagetable, TRAMPOLINE, 1, 0);
+-    uvmfree(pagetable, 0);
+-    return 0;
+-  }
+-
+-  return pagetable;
+-}
+-
+-// Free a process's page table, and free the
+-// physical memory it refers to.
+-void
+-proc_freepagetable(pagetable_t pagetable, uint64 sz)
+-{
+-  uvmunmap(pagetable, TRAMPOLINE, 1, 0);
+-  uvmunmap(pagetable, TRAPFRAME, 1, 0);
+-  uvmfree(pagetable, sz);
+-}
+-
+-// a user program that calls exec("/init")
+-// assembled from ../user/initcode.S
+-// od -t xC ../user/initcode
+-uchar initcode[] = {
+-  0x17, 0x05, 0x00, 0x00, 0x13, 0x05, 0x45, 0x02,
+-  0x97, 0x05, 0x00, 0x00, 0x93, 0x85, 0x35, 0x02,
+-  0x93, 0x08, 0x70, 0x00, 0x73, 0x00, 0x00, 0x00,
+-  0x93, 0x08, 0x20, 0x00, 0x73, 0x00, 0x00, 0x00,
+-  0xef, 0xf0, 0x9f, 0xff, 0x2f, 0x69, 0x6e, 0x69,
+-  0x74, 0x00, 0x00, 0x24, 0x00, 0x00, 0x00, 0x00,
+-  0x00, 0x00, 0x00, 0x00
+-};
+-
+-// Set up first user process.
+-void
+-userinit(void)
+-{
+-  struct proc *p;
+-
+-  p = allocproc();
+-  initproc = p;
+-  
+-  // allocate one user page and copy initcode's instructions
+-  // and data into it.
+-  uvmfirst(p->pagetable, initcode, sizeof(initcode));
+-  p->sz = PGSIZE;
+-
+-  // prepare for the very first "return" from kernel to user.
+-  p->trapframe->epc = 0;      // user program counter
+-  p->trapframe->sp = PGSIZE;  // user stack pointer
+-
+-  safestrcpy(p->name, "initcode", sizeof(p->name));
+-  p->cwd = namei("/");
+-
+-  p->state = RUNNABLE;
+-
+-  release(&p->lock);
+-}
+-
+-// Grow or shrink user memory by n bytes.
+-// Return 0 on success, -1 on failure.
+-int
+-growproc(int n)
+-{
+-  uint64 sz;
+-  struct proc *p = myproc();
+-
+-  sz = p->sz;
+-  if(n > 0){
+-    if((sz = uvmalloc(p->pagetable, sz, sz + n, PTE_W)) == 0) {
+-      return -1;
+-    }
+-  } else if(n < 0){
+-    sz = uvmdealloc(p->pagetable, sz, sz + n);
+-  }
+-  p->sz = sz;
+-  return 0;
+-}
+-
+-// Create a new process, copying the parent.
+-// Sets up child kernel stack to return as if from fork() system call.
+-int
+-fork(void)
+-{
+-  int i, pid;
+-  struct proc *np;
+-  struct proc *p = myproc();
+-
+-  // Allocate process.
+-  if((np = allocproc()) == 0){
+-    return -1;
+-  }
+-
+-  // Copy user memory from parent to child.
+-  if(uvmcopy(p->pagetable, np->pagetable, p->sz) < 0){
+-    freeproc(np);
+-    release(&np->lock);
+-    return -1;
+-  }
+-  np->sz = p->sz;
+-
+-  // copy saved user registers.
+-  *(np->trapframe) = *(p->trapframe);
+-
+-  // Cause fork to return 0 in the child.
+-  np->trapframe->a0 = 0;
+-
+-  // increment reference counts on open file descriptors.
+-  for(i = 0; i < NOFILE; i++)
+-    if(p->ofile[i])
+-      np->ofile[i] = filedup(p->ofile[i]);
+-  np->cwd = idup(p->cwd);
+-
+-  safestrcpy(np->name, p->name, sizeof(p->name));
+-
+-  pid = np->pid;
+-
+-  release(&np->lock);
+-
+-  acquire(&wait_lock);
+-  np->parent = p;
+-  release(&wait_lock);
+-
+-  acquire(&np->lock);
+-  np->state = RUNNABLE;
+-  release(&np->lock);
+-
+-  return pid;
+-}
+-
+-// Pass p's abandoned children to init.
+-// Caller must hold wait_lock.
+-void
+-reparent(struct proc *p)
+-{
+-  struct proc *pp;
+-
+-  for(pp = proc; pp < &proc[NPROC]; pp++){
+-    if(pp->parent == p){
+-      pp->parent = initproc;
+-      wakeup(initproc);
+-    }
+-  }
+-}
+-
+-// Exit the current process.  Does not return.
+-// An exited process remains in the zombie state
+-// until its parent calls wait().
+-void
+-exit(int status)
+-{
+-  struct proc *p = myproc();
+-
+-  if(p == initproc)
+-    panic("init exiting");
+-
+-  // Close all open files.
+-  for(int fd = 0; fd < NOFILE; fd++){
+-    if(p->ofile[fd]){
+-      struct file *f = p->ofile[fd];
+-      fileclose(f);
+-      p->ofile[fd] = 0;
+-    }
+-  }
+-
+-  begin_op();
+-  iput(p->cwd);
+-  end_op();
+-  p->cwd = 0;
+-
+-  acquire(&wait_lock);
+-
+-  // Give any children to init.
+-  reparent(p);
+-
+-  // Parent might be sleeping in wait().
+-  wakeup(p->parent);
+-  
+-  acquire(&p->lock);
+-
+-  p->xstate = status;
+-  p->state = ZOMBIE;
+-
+-  release(&wait_lock);
+-
+-  // Jump into the scheduler, never to return.
+-  sched();
+-  panic("zombie exit");
+-}
+-
+-// Wait for a child process to exit and return its pid.
+-// Return -1 if this process has no children.
+-int
+-wait(uint64 addr)
+-{
+-  struct proc *pp;
+-  int havekids, pid;
+-  struct proc *p = myproc();
+-
+-  acquire(&wait_lock);
+-
+-  for(;;){
+-    // Scan through table looking for exited children.
+-    havekids = 0;
+-    for(pp = proc; pp < &proc[NPROC]; pp++){
+-      if(pp->parent == p){
+-        // make sure the child isn't still in exit() or swtch().
+-        acquire(&pp->lock);
+-
+-        havekids = 1;
+-        if(pp->state == ZOMBIE){
+-          // Found one.
+-          pid = pp->pid;
+-          if(addr != 0 && copyout(p->pagetable, addr, (char *)&pp->xstate,
+-                                  sizeof(pp->xstate)) < 0) {
+-            release(&pp->lock);
+-            release(&wait_lock);
+-            return -1;
+-          }
+-          freeproc(pp);
+-          release(&pp->lock);
+-          release(&wait_lock);
+-          return pid;
+-        }
+-        release(&pp->lock);
+-      }
+-    }
+-
+-    // No point waiting if we don't have any children.
+-    if(!havekids || killed(p)){
+-      release(&wait_lock);
+-      return -1;
+-    }
+-    
+-    // Wait for a child to exit.
+-    sleep(p, &wait_lock);  //DOC: wait-sleep
+-  }
+-}
+-
+-// Per-CPU process scheduler.
+-// Each CPU calls scheduler() after setting itself up.
+-// Scheduler never returns.  It loops, doing:
+-//  - choose a process to run.
+-//  - swtch to start running that process.
+-//  - eventually that process transfers control
+-//    via swtch back to the scheduler.
+-void
+-scheduler(void)
+-{
+-  struct proc *p;
+-  struct cpu *c = mycpu();
+-  
+-  c->proc = 0;
+-  for(;;){
+-    // Avoid deadlock by ensuring that devices can interrupt.
+-    intr_on();
+-
+-    for(p = proc; p < &proc[NPROC]; p++) {
+-      acquire(&p->lock);
+-      if(p->state == RUNNABLE) {
+-        // Switch to chosen process.  It is the process's job
+-        // to release its lock and then reacquire it
+-        // before jumping back to us.
+-        p->state = RUNNING;
+-        c->proc = p;
+-        swtch(&c->context, &p->context);
+-
+-        // Process is done running for now.
+-        // It should have changed its p->state before coming back.
+-        c->proc = 0;
+-      }
+-      release(&p->lock);
+-    }
+-  }
+-}
+-
+-// Switch to scheduler.  Must hold only p->lock
+-// and have changed proc->state. Saves and restores
+-// intena because intena is a property of this
+-// kernel thread, not this CPU. It should
+-// be proc->intena and proc->noff, but that would
+-// break in the few places where a lock is held but
+-// there's no process.
+-void
+-sched(void)
+-{
+-  int intena;
+-  struct proc *p = myproc();
+-
+-  if(!holding(&p->lock))
+-    panic("sched p->lock");
+-  if(mycpu()->noff != 1)
+-    panic("sched locks");
+-  if(p->state == RUNNING)
+-    panic("sched running");
+-  if(intr_get())
+-    panic("sched interruptible");
+-
+-  intena = mycpu()->intena;
+-  swtch(&p->context, &mycpu()->context);
+-  mycpu()->intena = intena;
+-}
+-
+-// Give up the CPU for one scheduling round.
+-void
+-yield(void)
+-{
+-  struct proc *p = myproc();
+-  acquire(&p->lock);
+-  p->state = RUNNABLE;
+-  sched();
+-  release(&p->lock);
+-}
+-
+-// A fork child's very first scheduling by scheduler()
+-// will swtch to forkret.
+-void
+-forkret(void)
+-{
+-  static int first = 1;
+-
+-  // Still holding p->lock from scheduler.
+-  release(&myproc()->lock);
+-
+-  if (first) {
+-    // File system initialization must be run in the context of a
+-    // regular process (e.g., because it calls sleep), and thus cannot
+-    // be run from main().
+-    first = 0;
+-    fsinit(ROOTDEV);
+-  }
+-
+-  usertrapret();
+-}
+-
+-// Atomically release lock and sleep on chan.
+-// Reacquires lock when awakened.
+-void
+-sleep(void *chan, struct spinlock *lk)
+-{
+-  struct proc *p = myproc();
+-  
+-  // Must acquire p->lock in order to
+-  // change p->state and then call sched.
+-  // Once we hold p->lock, we can be
+-  // guaranteed that we won't miss any wakeup
+-  // (wakeup locks p->lock),
+-  // so it's okay to release lk.
+-
+-  acquire(&p->lock);  //DOC: sleeplock1
+-  release(lk);
+-
+-  // Go to sleep.
+-  p->chan = chan;
+-  p->state = SLEEPING;
+-
+-  sched();
+-
+-  // Tidy up.
+-  p->chan = 0;
+-
+-  // Reacquire original lock.
+-  release(&p->lock);
+-  acquire(lk);
+-}
+-
+-// Wake up all processes sleeping on chan.
+-// Must be called without any p->lock.
+-void
+-wakeup(void *chan)
+-{
+-  struct proc *p;
+-
+-  for(p = proc; p < &proc[NPROC]; p++) {
+-    if(p != myproc()){
+-      acquire(&p->lock);
+-      if(p->state == SLEEPING && p->chan == chan) {
+-        p->state = RUNNABLE;
+-      }
+-      release(&p->lock);
+-    }
+-  }
+-}
+-
+-// Kill the process with the given pid.
+-// The victim won't exit until it tries to return
+-// to user space (see usertrap() in trap.c).
+-int
+-kill(int pid)
+-{
+-  struct proc *p;
+-
+-  for(p = proc; p < &proc[NPROC]; p++){
+-    acquire(&p->lock);
+-    if(p->pid == pid){
+-      p->killed = 1;
+-      if(p->state == SLEEPING){
+-        // Wake process from sleep().
+-        p->state = RUNNABLE;
+-      }
+-      release(&p->lock);
+-      return 0;
+-    }
+-    release(&p->lock);
+-  }
+-  return -1;
+-}
+-
+-void
+-setkilled(struct proc *p)
+-{
+-  acquire(&p->lock);
+-  p->killed = 1;
+-  release(&p->lock);
+-}
+-
+-int
+-killed(struct proc *p)
+-{
+-  int k;
+-  
+-  acquire(&p->lock);
+-  k = p->killed;
+-  release(&p->lock);
+-  return k;
+-}
+-
+-// Copy to either a user address, or kernel address,
+-// depending on usr_dst.
+-// Returns 0 on success, -1 on error.
+-int
+-either_copyout(int user_dst, uint64 dst, void *src, uint64 len)
+-{
+-  struct proc *p = myproc();
+-  if(user_dst){
+-    return copyout(p->pagetable, dst, src, len);
+-  } else {
+-    memmove((char *)dst, src, len);
+-    return 0;
+-  }
+-}
+-
+-// Copy from either a user address, or kernel address,
+-// depending on usr_src.
+-// Returns 0 on success, -1 on error.
+-int
+-either_copyin(void *dst, int user_src, uint64 src, uint64 len)
+-{
+-  struct proc *p = myproc();
+-  if(user_src){
+-    return copyin(p->pagetable, dst, src, len);
+-  } else {
+-    memmove(dst, (char*)src, len);
+-    return 0;
+-  }
+-}
+-
+-// Print a process listing to console.  For debugging.
+-// Runs when user types ^P on console.
+-// No lock to avoid wedging a stuck machine further.
+-void
+-procdump(void)
+-{
+-  static char *states[] = {
+-  [UNUSED]    "unused",
+-  [USED]      "used",
+-  [SLEEPING]  "sleep ",
+-  [RUNNABLE]  "runble",
+-  [RUNNING]   "run   ",
+-  [ZOMBIE]    "zombie"
+-  };
+-  struct proc *p;
+-  char *state;
+-
+-  printf("\n");
+-  for(p = proc; p < &proc[NPROC]; p++){
+-    if(p->state == UNUSED)
+-      continue;
+-    if(p->state >= 0 && p->state < NELEM(states) && states[p->state])
+-      state = states[p->state];
+-    else
+-      state = "???";
+-    printf("%d %s %s", p->pid, state, p->name);
+-    printf("\n");
+-  }
++#include "types.h"
++#include "param.h"
++#include "memlayout.h"
++#include "riscv.h"
++#include "spinlock.h"
++#include "proc.h"
++#include "defs.h"
++
++struct cpu cpus[NCPU];
++
++struct proc proc[NPROC];
++
++struct proc *initproc;
++
++int nextpid = 1;
++struct spinlock pid_lock;
++
++extern void forkret(void);
++static void freeproc(struct proc *p);
++
++extern char trampoline[]; // trampoline.S
++
++// helps ensure that wakeups of wait()ing
++// parents are not lost. helps obey the
++// memory model when using p->parent.
++// must be acquired before any p->lock.
++struct spinlock wait_lock;
++
++// Allocate a page for each process's kernel stack.
++// Map it high in memory, followed by an invalid
++// guard page.
++void
++proc_mapstacks(pagetable_t kpgtbl)
++{
++  struct proc *p;
++  
++  for(p = proc; p < &proc[NPROC]; p++) {
++    char *pa = kalloc();
++    if(pa == 0)
++      panic("kalloc");
++    uint64 va = KSTACK((int) (p - proc));
++    kvmmap(kpgtbl, va, (uint64)pa, PGSIZE, PTE_R | PTE_W);
++  }
++}
++
++// initialize the proc table.
++void
++procinit(void)
++{
++  struct proc *p;
++  
++  initlock(&pid_lock, "nextpid");
++  initlock(&wait_lock, "wait_lock");
++  for(p = proc; p < &proc[NPROC]; p++) {
++      initlock(&p->lock, "proc");
++      p->state = UNUSED;
++      p->kstack = KSTACK((int) (p - proc));
++  }
++}
++
++// Must be called with interrupts disabled,
++// to prevent race with process being moved
++// to a different CPU.
++int
++cpuid()
++{
++  int id = r_tp();
++  return id;
++}
++
++// Return this CPU's cpu struct.
++// Interrupts must be disabled.
++struct cpu*
++mycpu(void)
++{
++  int id = cpuid();
++  struct cpu *c = &cpus[id];
++  return c;
++}
++
++// Return the current struct proc *, or zero if none.
++struct proc*
++myproc(void)
++{
++  push_off();
++  struct cpu *c = mycpu();
++  struct proc *p = c->proc;
++  pop_off();
++  return p;
++}
++
++int
++allocpid()
++{
++  int pid;
++  
++  acquire(&pid_lock);
++  pid = nextpid;
++  nextpid = nextpid + 1;
++  release(&pid_lock);
++
++  return pid;
++}
++
++// Look in the process table for an UNUSED proc.
++// If found, initialize state required to run in the kernel,
++// and return with p->lock held.
++// If there are no free procs, or a memory allocation fails, return 0.
++static struct proc*
++allocproc(void)
++{
++  struct proc *p;
++
++  for(p = proc; p < &proc[NPROC]; p++) {
++    acquire(&p->lock);
++    if(p->state == UNUSED) {
++      goto found;
++    } else {
++      release(&p->lock);
++    }
++  }
++  return 0;
++
++found:
++  p->pid = allocpid();
++  p->state = USED;
++
++  // Allocate a trapframe page.
++  if((p->trapframe = (struct trapframe *)kalloc()) == 0){
++    freeproc(p);
++    release(&p->lock);
++    return 0;
++  }
++
++  // An empty user page table.
++  p->pagetable = proc_pagetable(p);
++  if(p->pagetable == 0){
++    freeproc(p);
++    release(&p->lock);
++    return 0;
++  }
++
++  // Set up new context to start executing at forkret,
++  // which returns to user space.
++  memset(&p->context, 0, sizeof(p->context));
++  p->context.ra = (uint64)forkret;
++  p->context.sp = p->kstack + PGSIZE;
++
++  return p;
++}
++
++// free a proc structure and the data hanging from it,
++// including user pages.
++// p->lock must be held.
++static void
++freeproc(struct proc *p)
++{
++  if(p->trapframe)
++    kfree((void*)p->trapframe);
++  p->trapframe = 0;
++  if(p->pagetable)
++    proc_freepagetable(p->pagetable, p->sz);
++  p->pagetable = 0;
++  p->sz = 0;
++  p->pid = 0;
++  p->parent = 0;
++  p->name[0] = 0;
++  p->chan = 0;
++  p->killed = 0;
++  p->xstate = 0;
++  p->state = UNUSED;
++}
++
++// Create a user page table for a given process, with no user memory,
++// but with trampoline and trapframe pages.
++pagetable_t
++proc_pagetable(struct proc *p)
++{
++  pagetable_t pagetable;
++
++  // An empty page table.
++  pagetable = uvmcreate();
++  if(pagetable == 0)
++    return 0;
++
++  // map the trampoline code (for system call return)
++  // at the highest user virtual address.
++  // only the supervisor uses it, on the way
++  // to/from user space, so not PTE_U.
++  if(mappages(pagetable, TRAMPOLINE, PGSIZE,
++              (uint64)trampoline, PTE_R | PTE_X) < 0){
++    uvmfree(pagetable, 0);
++    return 0;
++  }
++
++  // map the trapframe page just below the trampoline page, for
++  // trampoline.S.
++  if(mappages(pagetable, TRAPFRAME, PGSIZE,
++              (uint64)(p->trapframe), PTE_R | PTE_W) < 0){
++    uvmunmap(pagetable, TRAMPOLINE, 1, 0);
++    uvmfree(pagetable, 0);
++    return 0;
++  }
++
++  return pagetable;
++}
++
++// Free a process's page table, and free the
++// physical memory it refers to.
++void
++proc_freepagetable(pagetable_t pagetable, uint64 sz)
++{
++  uvmunmap(pagetable, TRAMPOLINE, 1, 0);
++  uvmunmap(pagetable, TRAPFRAME, 1, 0);
++  uvmfree(pagetable, sz);
++}
++
++// a user program that calls exec("/init")
++// assembled from ../user/initcode.S
++// od -t xC ../user/initcode
++uchar initcode[] = {
++  0x17, 0x05, 0x00, 0x00, 0x13, 0x05, 0x45, 0x02,
++  0x97, 0x05, 0x00, 0x00, 0x93, 0x85, 0x35, 0x02,
++  0x93, 0x08, 0x70, 0x00, 0x73, 0x00, 0x00, 0x00,
++  0x93, 0x08, 0x20, 0x00, 0x73, 0x00, 0x00, 0x00,
++  0xef, 0xf0, 0x9f, 0xff, 0x2f, 0x69, 0x6e, 0x69,
++  0x74, 0x00, 0x00, 0x24, 0x00, 0x00, 0x00, 0x00,
++  0x00, 0x00, 0x00, 0x00
++};
++
++// Set up first user process.
++void
++userinit(void)
++{
++  struct proc *p;
++
++  p = allocproc();
++  initproc = p;
++  
++  // allocate one user page and copy initcode's instructions
++  // and data into it.
++  uvmfirst(p->pagetable, initcode, sizeof(initcode));
++  p->sz = PGSIZE;
++
++  // prepare for the very first "return" from kernel to user.
++  p->trapframe->epc = 0;      // user program counter
++  p->trapframe->sp = PGSIZE;  // user stack pointer
++
++  safestrcpy(p->name, "initcode", sizeof(p->name));
++  p->cwd = namei("/");
++
++  p->state = RUNNABLE;
++
++  release(&p->lock);
++}
++
++// Grow or shrink user memory by n bytes.
++// Return 0 on success, -1 on failure.
++int
++growproc(int n)
++{
++  uint64 sz;
++  struct proc *p = myproc();
++
++  sz = p->sz;
++  if(n > 0){
++    if((sz = uvmalloc(p->pagetable, sz, sz + n, PTE_W)) == 0) {
++      return -1;
++    }
++  } else if(n < 0){
++    sz = uvmdealloc(p->pagetable, sz, sz + n);
++  }
++  p->sz = sz;
++  return 0;
++}
++
++// Create a new process, copying the parent.
++// Sets up child kernel stack to return as if from fork() system call.
++int
++fork(void)
++{
++  int i, pid;
++  struct proc *np;
++  struct proc *p = myproc();
++
++  // Allocate process.
++  if((np = allocproc()) == 0){
++    return -1;
++  }
++
++  // Copy user memory from parent to child.
++  if(uvmcopy(p->pagetable, np->pagetable, p->sz) < 0){
++    freeproc(np);
++    release(&np->lock);
++    return -1;
++  }
++  np->sz = p->sz;
++
++  // copy saved user registers.
++  *(np->trapframe) = *(p->trapframe);
++
++  // Cause fork to return 0 in the child.
++  np->trapframe->a0 = 0;
++
++  // increment reference counts on open file descriptors.
++  for(i = 0; i < NOFILE; i++)
++    if(p->ofile[i])
++      np->ofile[i] = filedup(p->ofile[i]);
++  np->cwd = idup(p->cwd);
++
++  safestrcpy(np->name, p->name, sizeof(p->name));
++
++  pid = np->pid;
++    
++  np->mask = p->mask;
++
++  release(&np->lock);
++
++  acquire(&wait_lock);
++  np->parent = p;
++  release(&wait_lock);
++
++  acquire(&np->lock);
++  np->state = RUNNABLE;
++  release(&np->lock);
++
++  return pid;
++}
++
++// Pass p's abandoned children to init.
++// Caller must hold wait_lock.
++void
++reparent(struct proc *p)
++{
++  struct proc *pp;
++
++  for(pp = proc; pp < &proc[NPROC]; pp++){
++    if(pp->parent == p){
++      pp->parent = initproc;
++      wakeup(initproc);
++    }
++  }
++}
++
++// Exit the current process.  Does not return.
++// An exited process remains in the zombie state
++// until its parent calls wait().
++void
++exit(int status)
++{
++  struct proc *p = myproc();
++
++  if(p == initproc)
++    panic("init exiting");
++
++  // Close all open files.
++  for(int fd = 0; fd < NOFILE; fd++){
++    if(p->ofile[fd]){
++      struct file *f = p->ofile[fd];
++      fileclose(f);
++      p->ofile[fd] = 0;
++    }
++  }
++
++  begin_op();
++  iput(p->cwd);
++  end_op();
++  p->cwd = 0;
++
++  acquire(&wait_lock);
++
++  // Give any children to init.
++  reparent(p);
++
++  // Parent might be sleeping in wait().
++  wakeup(p->parent);
++  
++  acquire(&p->lock);
++
++  p->xstate = status;
++  p->state = ZOMBIE;
++
++  release(&wait_lock);
++
++  // Jump into the scheduler, never to return.
++  sched();
++  panic("zombie exit");
++}
++
++// Wait for a child process to exit and return its pid.
++// Return -1 if this process has no children.
++int
++wait(uint64 addr)
++{
++  struct proc *pp;
++  int havekids, pid;
++  struct proc *p = myproc();
++
++  acquire(&wait_lock);
++
++  for(;;){
++    // Scan through table looking for exited children.
++    havekids = 0;
++    for(pp = proc; pp < &proc[NPROC]; pp++){
++      if(pp->parent == p){
++        // make sure the child isn't still in exit() or swtch().
++        acquire(&pp->lock);
++
++        havekids = 1;
++        if(pp->state == ZOMBIE){
++          // Found one.
++          pid = pp->pid;
++          if(addr != 0 && copyout(p->pagetable, addr, (char *)&pp->xstate,
++                                  sizeof(pp->xstate)) < 0) {
++            release(&pp->lock);
++            release(&wait_lock);
++            return -1;
++          }
++          freeproc(pp);
++          release(&pp->lock);
++          release(&wait_lock);
++          return pid;
++        }
++        release(&pp->lock);
++      }
++    }
++
++    // No point waiting if we don't have any children.
++    if(!havekids || killed(p)){
++      release(&wait_lock);
++      return -1;
++    }
++    
++    // Wait for a child to exit.
++    sleep(p, &wait_lock);  //DOC: wait-sleep
++  }
++}
++
++// Per-CPU process scheduler.
++// Each CPU calls scheduler() after setting itself up.
++// Scheduler never returns.  It loops, doing:
++//  - choose a process to run.
++//  - swtch to start running that process.
++//  - eventually that process transfers control
++//    via swtch back to the scheduler.
++void
++scheduler(void)
++{
++  struct proc *p;
++  struct cpu *c = mycpu();
++  
++  c->proc = 0;
++  for(;;){
++    // Avoid deadlock by ensuring that devices can interrupt.
++    intr_on();
++
++    for(p = proc; p < &proc[NPROC]; p++) {
++      acquire(&p->lock);
++      if(p->state == RUNNABLE) {
++        // Switch to chosen process.  It is the process's job
++        // to release its lock and then reacquire it
++        // before jumping back to us.
++        p->state = RUNNING;
++        c->proc = p;
++        swtch(&c->context, &p->context);
++
++        // Process is done running for now.
++        // It should have changed its p->state before coming back.
++        c->proc = 0;
++      }
++      release(&p->lock);
++    }
++  }
++}
++
++// Switch to scheduler.  Must hold only p->lock
++// and have changed proc->state. Saves and restores
++// intena because intena is a property of this
++// kernel thread, not this CPU. It should
++// be proc->intena and proc->noff, but that would
++// break in the few places where a lock is held but
++// there's no process.
++void
++sched(void)
++{
++  int intena;
++  struct proc *p = myproc();
++
++  if(!holding(&p->lock))
++    panic("sched p->lock");
++  if(mycpu()->noff != 1)
++    panic("sched locks");
++  if(p->state == RUNNING)
++    panic("sched running");
++  if(intr_get())
++    panic("sched interruptible");
++
++  intena = mycpu()->intena;
++  swtch(&p->context, &mycpu()->context);
++  mycpu()->intena = intena;
++}
++
++// Give up the CPU for one scheduling round.
++void
++yield(void)
++{
++  struct proc *p = myproc();
++  acquire(&p->lock);
++  p->state = RUNNABLE;
++  sched();
++  release(&p->lock);
++}
++
++// A fork child's very first scheduling by scheduler()
++// will swtch to forkret.
++void
++forkret(void)
++{
++  static int first = 1;
++
++  // Still holding p->lock from scheduler.
++  release(&myproc()->lock);
++
++  if (first) {
++    // File system initialization must be run in the context of a
++    // regular process (e.g., because it calls sleep), and thus cannot
++    // be run from main().
++    first = 0;
++    fsinit(ROOTDEV);
++  }
++
++  usertrapret();
++}
++
++// Atomically release lock and sleep on chan.
++// Reacquires lock when awakened.
++void
++sleep(void *chan, struct spinlock *lk)
++{
++  struct proc *p = myproc();
++  
++  // Must acquire p->lock in order to
++  // change p->state and then call sched.
++  // Once we hold p->lock, we can be
++  // guaranteed that we won't miss any wakeup
++  // (wakeup locks p->lock),
++  // so it's okay to release lk.
++
++  acquire(&p->lock);  //DOC: sleeplock1
++  release(lk);
++
++  // Go to sleep.
++  p->chan = chan;
++  p->state = SLEEPING;
++
++  sched();
++
++  // Tidy up.
++  p->chan = 0;
++
++  // Reacquire original lock.
++  release(&p->lock);
++  acquire(lk);
++}
++
++// Wake up all processes sleeping on chan.
++// Must be called without any p->lock.
++void
++wakeup(void *chan)
++{
++  struct proc *p;
++
++  for(p = proc; p < &proc[NPROC]; p++) {
++    if(p != myproc()){
++      acquire(&p->lock);
++      if(p->state == SLEEPING && p->chan == chan) {
++        p->state = RUNNABLE;
++      }
++      release(&p->lock);
++    }
++  }
++}
++
++// Kill the process with the given pid.
++// The victim won't exit until it tries to return
++// to user space (see usertrap() in trap.c).
++int
++kill(int pid)
++{
++  struct proc *p;
++
++  for(p = proc; p < &proc[NPROC]; p++){
++    acquire(&p->lock);
++    if(p->pid == pid){
++      p->killed = 1;
++      if(p->state == SLEEPING){
++        // Wake process from sleep().
++        p->state = RUNNABLE;
++      }
++      release(&p->lock);
++      return 0;
++    }
++    release(&p->lock);
++  }
++  return -1;
++}
++
++void
++setkilled(struct proc *p)
++{
++  acquire(&p->lock);
++  p->killed = 1;
++  release(&p->lock);
++}
++
++int
++killed(struct proc *p)
++{
++  int k;
++  
++  acquire(&p->lock);
++  k = p->killed;
++  release(&p->lock);
++  return k;
++}
++
++// Copy to either a user address, or kernel address,
++// depending on usr_dst.
++// Returns 0 on success, -1 on error.
++int
++either_copyout(int user_dst, uint64 dst, void *src, uint64 len)
++{
++  struct proc *p = myproc();
++  if(user_dst){
++    return copyout(p->pagetable, dst, src, len);
++  } else {
++    memmove((char *)dst, src, len);
++    return 0;
++  }
++}
++
++// Copy from either a user address, or kernel address,
++// depending on usr_src.
++// Returns 0 on success, -1 on error.
++int
++either_copyin(void *dst, int user_src, uint64 src, uint64 len)
++{
++  struct proc *p = myproc();
++  if(user_src){
++    return copyin(p->pagetable, dst, src, len);
++  } else {
++    memmove(dst, (char*)src, len);
++    return 0;
++  }
++}
++
++// Print a process listing to console.  For debugging.
++// Runs when user types ^P on console.
++// No lock to avoid wedging a stuck machine further.
++void
++procdump(void)
++{
++  static char *states[] = {
++  [UNUSED]    "unused",
++  [USED]      "used",
++  [SLEEPING]  "sleep ",
++  [RUNNABLE]  "runble",
++  [RUNNING]   "run   ",
++  [ZOMBIE]    "zombie"
++  };
++  struct proc *p;
++  char *state;
++
++  printf("\n");
++  for(p = proc; p < &proc[NPROC]; p++){
++    if(p->state == UNUSED)
++      continue;
++    if(p->state >= 0 && p->state < NELEM(states) && states[p->state])
++      state = states[p->state];
++    else
++      state = "???";
++    printf("%d %s %s", p->pid, state, p->name);
++    printf("\n");
++  }
++}
++
++uint64 
++get_nproc()
++{
++    uint64 count = 0;
++    for (int i = 0; i < NPROC; i++) {
++        if (proc[i].state != UNUSED)
++            count++;
++    }
++    return count;
++}
++
++uint64 
++countProc()
++{
++  uint64 count = 0;
++  for (int i = 0; i < NPROC; i++)
++  {
++    if (proc[i].state != UNUSED)
++      count++;
++  }
++  return count;
+ }
+diff --git a/kernel/proc.h b/kernel/proc.h
+index d021857..8839ce6 100644
+--- a/kernel/proc.h
++++ b/kernel/proc.h
+@@ -1,107 +1,107 @@
+-// Saved registers for kernel context switches.
+-struct context {
+-  uint64 ra;
+-  uint64 sp;
+-
+-  // callee-saved
+-  uint64 s0;
+-  uint64 s1;
+-  uint64 s2;
+-  uint64 s3;
+-  uint64 s4;
+-  uint64 s5;
+-  uint64 s6;
+-  uint64 s7;
+-  uint64 s8;
+-  uint64 s9;
+-  uint64 s10;
+-  uint64 s11;
+-};
+-
+-// Per-CPU state.
+-struct cpu {
+-  struct proc *proc;          // The process running on this cpu, or null.
+-  struct context context;     // swtch() here to enter scheduler().
+-  int noff;                   // Depth of push_off() nesting.
+-  int intena;                 // Were interrupts enabled before push_off()?
+-};
+-
+-extern struct cpu cpus[NCPU];
+-
+-// per-process data for the trap handling code in trampoline.S.
+-// sits in a page by itself just under the trampoline page in the
+-// user page table. not specially mapped in the kernel page table.
+-// uservec in trampoline.S saves user registers in the trapframe,
+-// then initializes registers from the trapframe's
+-// kernel_sp, kernel_hartid, kernel_satp, and jumps to kernel_trap.
+-// usertrapret() and userret in trampoline.S set up
+-// the trapframe's kernel_*, restore user registers from the
+-// trapframe, switch to the user page table, and enter user space.
+-// the trapframe includes callee-saved user registers like s0-s11 because the
+-// return-to-user path via usertrapret() doesn't return through
+-// the entire kernel call stack.
+-struct trapframe {
+-  /*   0 */ uint64 kernel_satp;   // kernel page table
+-  /*   8 */ uint64 kernel_sp;     // top of process's kernel stack
+-  /*  16 */ uint64 kernel_trap;   // usertrap()
+-  /*  24 */ uint64 epc;           // saved user program counter
+-  /*  32 */ uint64 kernel_hartid; // saved kernel tp
+-  /*  40 */ uint64 ra;
+-  /*  48 */ uint64 sp;
+-  /*  56 */ uint64 gp;
+-  /*  64 */ uint64 tp;
+-  /*  72 */ uint64 t0;
+-  /*  80 */ uint64 t1;
+-  /*  88 */ uint64 t2;
+-  /*  96 */ uint64 s0;
+-  /* 104 */ uint64 s1;
+-  /* 112 */ uint64 a0;
+-  /* 120 */ uint64 a1;
+-  /* 128 */ uint64 a2;
+-  /* 136 */ uint64 a3;
+-  /* 144 */ uint64 a4;
+-  /* 152 */ uint64 a5;
+-  /* 160 */ uint64 a6;
+-  /* 168 */ uint64 a7;
+-  /* 176 */ uint64 s2;
+-  /* 184 */ uint64 s3;
+-  /* 192 */ uint64 s4;
+-  /* 200 */ uint64 s5;
+-  /* 208 */ uint64 s6;
+-  /* 216 */ uint64 s7;
+-  /* 224 */ uint64 s8;
+-  /* 232 */ uint64 s9;
+-  /* 240 */ uint64 s10;
+-  /* 248 */ uint64 s11;
+-  /* 256 */ uint64 t3;
+-  /* 264 */ uint64 t4;
+-  /* 272 */ uint64 t5;
+-  /* 280 */ uint64 t6;
+-};
+-
+-enum procstate { UNUSED, USED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
+-
+-// Per-process state
+-struct proc {
+-  struct spinlock lock;
+-
+-  // p->lock must be held when using these:
+-  enum procstate state;        // Process state
+-  void *chan;                  // If non-zero, sleeping on chan
+-  int killed;                  // If non-zero, have been killed
+-  int xstate;                  // Exit status to be returned to parent's wait
+-  int pid;                     // Process ID
+-
+-  // wait_lock must be held when using this:
+-  struct proc *parent;         // Parent process
+-
+-  // these are private to the process, so p->lock need not be held.
+-  uint64 kstack;               // Virtual address of kernel stack
+-  uint64 sz;                   // Size of process memory (bytes)
+-  pagetable_t pagetable;       // User page table
+-  struct trapframe *trapframe; // data page for trampoline.S
+-  struct context context;      // swtch() here to run process
+-  struct file *ofile[NOFILE];  // Open files
+-  struct inode *cwd;           // Current directory
+-  char name[16];               // Process name (debugging)
+-};
++// Saved registers for kernel context switches.
++struct context {
++  uint64 ra;
++  uint64 sp;
++
++  // callee-saved
++  uint64 s0;
++  uint64 s1;
++  uint64 s2;
++  uint64 s3;
++  uint64 s4;
++  uint64 s5;
++  uint64 s6;
++  uint64 s7;
++  uint64 s8;
++  uint64 s9;
++  uint64 s10;
++  uint64 s11;
++};
++
++// Per-CPU state.
++struct cpu {
++  struct proc *proc;          // The process running on this cpu, or null.
++  struct context context;     // swtch() here to enter scheduler().
++  int noff;                   // Depth of push_off() nesting.
++  int intena;                 // Were interrupts enabled before push_off()?
++};
++
++extern struct cpu cpus[NCPU];
++
++// per-process data for the trap handling code in trampoline.S.
++// sits in a page by itself just under the trampoline page in the
++// user page table. not specially mapped in the kernel page table.
++// uservec in trampoline.S saves user registers in the trapframe,
++// then initializes registers from the trapframe's
++// kernel_sp, kernel_hartid, kernel_satp, and jumps to kernel_trap.
++// usertrapret() and userret in trampoline.S set up
++// the trapframe's kernel_*, restore user registers from the
++// trapframe, switch to the user page table, and enter user space.
++// the trapframe includes callee-saved user registers like s0-s11 because the
++// return-to-user path via usertrapret() doesn't return through
++// the entire kernel call stack.
++struct trapframe {
++  /*   0 */ uint64 kernel_satp;   // kernel page table
++  /*   8 */ uint64 kernel_sp;     // top of process's kernel stack
++  /*  16 */ uint64 kernel_trap;   // usertrap()
++  /*  24 */ uint64 epc;           // saved user program counter
++  /*  32 */ uint64 kernel_hartid; // saved kernel tp
++  /*  40 */ uint64 ra;
++  /*  48 */ uint64 sp;
++  /*  56 */ uint64 gp;
++  /*  64 */ uint64 tp;
++  /*  72 */ uint64 t0;
++  /*  80 */ uint64 t1;
++  /*  88 */ uint64 t2;
++  /*  96 */ uint64 s0;
++  /* 104 */ uint64 s1;
++  /* 112 */ uint64 a0;
++  /* 120 */ uint64 a1;
++  /* 128 */ uint64 a2;
++  /* 136 */ uint64 a3;
++  /* 144 */ uint64 a4;
++  /* 152 */ uint64 a5;
++  /* 160 */ uint64 a6;
++  /* 168 */ uint64 a7;
++  /* 176 */ uint64 s2;
++  /* 184 */ uint64 s3;
++  /* 192 */ uint64 s4;
++  /* 200 */ uint64 s5;
++  /* 208 */ uint64 s6;
++  /* 216 */ uint64 s7;
++  /* 224 */ uint64 s8;
++  /* 232 */ uint64 s9;
++  /* 240 */ uint64 s10;
++  /* 248 */ uint64 s11;
++  /* 256 */ uint64 t3;
++  /* 264 */ uint64 t4;
++  /* 272 */ uint64 t5;
++  /* 280 */ uint64 t6;
++};
++
++enum procstate { UNUSED, USED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
++
++// Per-process state
++struct proc {
++  struct spinlock lock;
++  int mask; // 用于存储跟踪掩码
++  // p->lock must be held when using these:
++  enum procstate state;        // Process state
++  void *chan;                  // If non-zero, sleeping on chan
++  int killed;                  // If non-zero, have been killed
++  int xstate;                  // Exit status to be returned to parent's wait
++  int pid;                     // Process ID
++
++  // wait_lock must be held when using this:
++  struct proc *parent;         // Parent process
++
++  // these are private to the process, so p->lock need not be held.
++  uint64 kstack;               // Virtual address of kernel stack
++  uint64 sz;                   // Size of process memory (bytes)
++  pagetable_t pagetable;       // User page table
++  struct trapframe *trapframe; // data page for trampoline.S
++  struct context context;      // swtch() here to run process
++  struct file *ofile[NOFILE];  // Open files
++  struct inode *cwd;           // Current directory
++  char name[16];               // Process name (debugging)
++};
+diff --git a/kernel/syscall.c b/kernel/syscall.c
+index ed65409..351a846 100644
+--- a/kernel/syscall.c
++++ b/kernel/syscall.c
+@@ -1,147 +1,164 @@
+-#include "types.h"
+-#include "param.h"
+-#include "memlayout.h"
+-#include "riscv.h"
+-#include "spinlock.h"
+-#include "proc.h"
+-#include "syscall.h"
+-#include "defs.h"
+-
+-// Fetch the uint64 at addr from the current process.
+-int
+-fetchaddr(uint64 addr, uint64 *ip)
+-{
+-  struct proc *p = myproc();
+-  if(addr >= p->sz || addr+sizeof(uint64) > p->sz) // both tests needed, in case of overflow
+-    return -1;
+-  if(copyin(p->pagetable, (char *)ip, addr, sizeof(*ip)) != 0)
+-    return -1;
+-  return 0;
+-}
+-
+-// Fetch the nul-terminated string at addr from the current process.
+-// Returns length of string, not including nul, or -1 for error.
+-int
+-fetchstr(uint64 addr, char *buf, int max)
+-{
+-  struct proc *p = myproc();
+-  if(copyinstr(p->pagetable, buf, addr, max) < 0)
+-    return -1;
+-  return strlen(buf);
+-}
+-
+-static uint64
+-argraw(int n)
+-{
+-  struct proc *p = myproc();
+-  switch (n) {
+-  case 0:
+-    return p->trapframe->a0;
+-  case 1:
+-    return p->trapframe->a1;
+-  case 2:
+-    return p->trapframe->a2;
+-  case 3:
+-    return p->trapframe->a3;
+-  case 4:
+-    return p->trapframe->a4;
+-  case 5:
+-    return p->trapframe->a5;
+-  }
+-  panic("argraw");
+-  return -1;
+-}
+-
+-// Fetch the nth 32-bit system call argument.
+-void
+-argint(int n, int *ip)
+-{
+-  *ip = argraw(n);
+-}
+-
+-// Retrieve an argument as a pointer.
+-// Doesn't check for legality, since
+-// copyin/copyout will do that.
+-void
+-argaddr(int n, uint64 *ip)
+-{
+-  *ip = argraw(n);
+-}
+-
+-// Fetch the nth word-sized system call argument as a null-terminated string.
+-// Copies into buf, at most max.
+-// Returns string length if OK (including nul), -1 if error.
+-int
+-argstr(int n, char *buf, int max)
+-{
+-  uint64 addr;
+-  argaddr(n, &addr);
+-  return fetchstr(addr, buf, max);
+-}
+-
+-// Prototypes for the functions that handle system calls.
+-extern uint64 sys_fork(void);
+-extern uint64 sys_exit(void);
+-extern uint64 sys_wait(void);
+-extern uint64 sys_pipe(void);
+-extern uint64 sys_read(void);
+-extern uint64 sys_kill(void);
+-extern uint64 sys_exec(void);
+-extern uint64 sys_fstat(void);
+-extern uint64 sys_chdir(void);
+-extern uint64 sys_dup(void);
+-extern uint64 sys_getpid(void);
+-extern uint64 sys_sbrk(void);
+-extern uint64 sys_sleep(void);
+-extern uint64 sys_uptime(void);
+-extern uint64 sys_open(void);
+-extern uint64 sys_write(void);
+-extern uint64 sys_mknod(void);
+-extern uint64 sys_unlink(void);
+-extern uint64 sys_link(void);
+-extern uint64 sys_mkdir(void);
+-extern uint64 sys_close(void);
+-
+-// An array mapping syscall numbers from syscall.h
+-// to the function that handles the system call.
+-static uint64 (*syscalls[])(void) = {
+-[SYS_fork]    sys_fork,
+-[SYS_exit]    sys_exit,
+-[SYS_wait]    sys_wait,
+-[SYS_pipe]    sys_pipe,
+-[SYS_read]    sys_read,
+-[SYS_kill]    sys_kill,
+-[SYS_exec]    sys_exec,
+-[SYS_fstat]   sys_fstat,
+-[SYS_chdir]   sys_chdir,
+-[SYS_dup]     sys_dup,
+-[SYS_getpid]  sys_getpid,
+-[SYS_sbrk]    sys_sbrk,
+-[SYS_sleep]   sys_sleep,
+-[SYS_uptime]  sys_uptime,
+-[SYS_open]    sys_open,
+-[SYS_write]   sys_write,
+-[SYS_mknod]   sys_mknod,
+-[SYS_unlink]  sys_unlink,
+-[SYS_link]    sys_link,
+-[SYS_mkdir]   sys_mkdir,
+-[SYS_close]   sys_close,
+-};
+-
+-void
+-syscall(void)
+-{
+-  int num;
+-  struct proc *p = myproc();
+-
+-  num = p->trapframe->a7;
+-  if(num > 0 && num < NELEM(syscalls) && syscalls[num]) {
+-    // Use num to lookup the system call function for num, call it,
+-    // and store its return value in p->trapframe->a0
+-    p->trapframe->a0 = syscalls[num]();
+-  } else {
+-    printf("%d %s: unknown sys call %d\n",
+-            p->pid, p->name, num);
+-    p->trapframe->a0 = -1;
+-  }
+-}
++#include "types.h"
++#include "param.h"
++#include "memlayout.h"
++#include "riscv.h"
++#include "spinlock.h"
++#include "proc.h"
++#include "syscall.h"
++#include "defs.h"
++
++// Fetch the uint64 at addr from the current process.
++int
++fetchaddr(uint64 addr, uint64 *ip)
++{
++  struct proc *p = myproc();
++  if(addr >= p->sz || addr+sizeof(uint64) > p->sz) // both tests needed, in case of overflow
++    return -1;
++  if(copyin(p->pagetable, (char *)ip, addr, sizeof(*ip)) != 0)
++    return -1;
++  return 0;
++}
++
++// Fetch the nul-terminated string at addr from the current process.
++// Returns length of string, not including nul, or -1 for error.
++int
++fetchstr(uint64 addr, char *buf, int max)
++{
++  struct proc *p = myproc();
++  if(copyinstr(p->pagetable, buf, addr, max) < 0)
++    return -1;
++  return strlen(buf);
++}
++
++static uint64
++argraw(int n)
++{
++  struct proc *p = myproc();
++  switch (n) {
++  case 0:
++    return p->trapframe->a0;
++  case 1:
++    return p->trapframe->a1;
++  case 2:
++    return p->trapframe->a2;
++  case 3:
++    return p->trapframe->a3;
++  case 4:
++    return p->trapframe->a4;
++  case 5:
++    return p->trapframe->a5;
++  }
++  panic("argraw");
++  return -1;
++}
++
++// Fetch the nth 32-bit system call argument.
++void
++argint(int n, int *ip)
++{
++  *ip = argraw(n);
++}
++
++// Retrieve an argument as a pointer.
++// Doesn't check for legality, since
++// copyin/copyout will do that.
++void
++argaddr(int n, uint64 *ip)
++{
++  *ip = argraw(n);
++}
++
++// Fetch the nth word-sized system call argument as a null-terminated string.
++// Copies into buf, at most max.
++// Returns string length if OK (including nul), -1 if error.
++int
++argstr(int n, char *buf, int max)
++{
++  uint64 addr;
++  argaddr(n, &addr);
++  return fetchstr(addr, buf, max);
++}
++
++// Prototypes for the functions that handle system calls.
++extern uint64 sys_fork(void);
++extern uint64 sys_exit(void);
++extern uint64 sys_wait(void);
++extern uint64 sys_pipe(void);
++extern uint64 sys_read(void);
++extern uint64 sys_kill(void);
++extern uint64 sys_exec(void);
++extern uint64 sys_fstat(void);
++extern uint64 sys_chdir(void);
++extern uint64 sys_dup(void);
++extern uint64 sys_getpid(void);
++extern uint64 sys_sbrk(void);
++extern uint64 sys_sleep(void);
++extern uint64 sys_uptime(void);
++extern uint64 sys_open(void);
++extern uint64 sys_write(void);
++extern uint64 sys_mknod(void);
++extern uint64 sys_unlink(void);
++extern uint64 sys_link(void);
++extern uint64 sys_mkdir(void);
++extern uint64 sys_close(void);
++extern uint64 sys_trace(void);
++extern uint64 sys_sysinfo(void);
++
++// An array mapping syscall numbers from syscall.h
++// to the function that handles the system call.
++static uint64 (*syscalls[])(void) = {
++[SYS_fork]    sys_fork,
++[SYS_exit]    sys_exit,
++[SYS_wait]    sys_wait,
++[SYS_pipe]    sys_pipe,
++[SYS_read]    sys_read,
++[SYS_kill]    sys_kill,
++[SYS_exec]    sys_exec,
++[SYS_fstat]   sys_fstat,
++[SYS_chdir]   sys_chdir,
++[SYS_dup]     sys_dup,
++[SYS_getpid]  sys_getpid,
++[SYS_sbrk]    sys_sbrk,
++[SYS_sleep]   sys_sleep,
++[SYS_uptime]  sys_uptime,
++[SYS_open]    sys_open,
++[SYS_write]   sys_write,
++[SYS_mknod]   sys_mknod,
++[SYS_unlink]  sys_unlink,
++[SYS_link]    sys_link,
++[SYS_mkdir]   sys_mkdir,
++[SYS_close]   sys_close,
++[SYS_trace]   sys_trace,
++[SYS_sysinfo]    sys_sysinfo,
++};
++
++char *syscalls_name[30] = {
++    "",     "fork",  "exit",   "wait", "pipe",  "read",  "kill",   "exec", "fstat", "chdir", "dup",   "getpid",
++    "sbrk", "sleep", "uptime", "open", "write", "mknod", "unlink", "link", "mkdir", "close", "trace", "sysinfo"
++};
++
++
++
++void syscall(void)
++{
++  int num;
++  struct proc* p = myproc();
++  num = p->trapframe->a7;
++  if (num > 0 && num < NELEM(syscalls) && syscalls[num])
++  {
++    // Use num to lookup the system call function for num, call it,
++    // and store its return value in p->trapframe->a0
++    p->trapframe->a0 = syscalls[num]();
++    if (p->mask & (1 << num))
++    {
++      printf("%d: syscall %s -> %d\n", p->pid, syscalls_name[num], p->trapframe->a0);
++    }
++  }
++  else
++  {
++    printf("%d %s: unknown sys call %d\n", p->pid, p->name, num);
++    p->trapframe->a0 = -1;
++  }
++}
++
++
+diff --git a/kernel/syscall.h b/kernel/syscall.h
+index bc5f356..ce4f61d 100644
+--- a/kernel/syscall.h
++++ b/kernel/syscall.h
+@@ -1,22 +1,27 @@
+-// System call numbers
+-#define SYS_fork    1
+-#define SYS_exit    2
+-#define SYS_wait    3
+-#define SYS_pipe    4
+-#define SYS_read    5
+-#define SYS_kill    6
+-#define SYS_exec    7
+-#define SYS_fstat   8
+-#define SYS_chdir   9
+-#define SYS_dup    10
+-#define SYS_getpid 11
+-#define SYS_sbrk   12
+-#define SYS_sleep  13
+-#define SYS_uptime 14
+-#define SYS_open   15
+-#define SYS_write  16
+-#define SYS_mknod  17
+-#define SYS_unlink 18
+-#define SYS_link   19
+-#define SYS_mkdir  20
+-#define SYS_close  21
++// System call numbers
++#define SYS_fork    1
++#define SYS_exit    2
++#define SYS_wait    3
++#define SYS_pipe    4
++#define SYS_read    5
++#define SYS_kill    6
++#define SYS_exec    7
++#define SYS_fstat   8
++#define SYS_chdir   9
++#define SYS_dup    10
++#define SYS_getpid 11
++#define SYS_sbrk   12
++#define SYS_sleep  13
++#define SYS_uptime 14
++#define SYS_open   15
++#define SYS_write  16
++#define SYS_mknod  17
++#define SYS_unlink 18
++#define SYS_link   19
++#define SYS_mkdir  20
++#define SYS_close  21
++#define SYS_trace  22 
++#define SYS_sysinfo 23
++
++
++
+diff --git a/kernel/sysproc.c b/kernel/sysproc.c
+index 3b4d5bd..7848dd0 100644
+--- a/kernel/sysproc.c
++++ b/kernel/sysproc.c
+@@ -1,93 +1,121 @@
+-#include "types.h"
+-#include "riscv.h"
+-#include "defs.h"
+-#include "param.h"
+-#include "memlayout.h"
+-#include "spinlock.h"
+-#include "proc.h"
+-
+-uint64
+-sys_exit(void)
+-{
+-  int n;
+-  argint(0, &n);
+-  exit(n);
+-  return 0;  // not reached
+-}
+-
+-uint64
+-sys_getpid(void)
+-{
+-  return myproc()->pid;
+-}
+-
+-uint64
+-sys_fork(void)
+-{
+-  return fork();
+-}
+-
+-uint64
+-sys_wait(void)
+-{
+-  uint64 p;
+-  argaddr(0, &p);
+-  return wait(p);
+-}
+-
+-uint64
+-sys_sbrk(void)
+-{
+-  uint64 addr;
+-  int n;
+-
+-  argint(0, &n);
+-  addr = myproc()->sz;
+-  if(growproc(n) < 0)
+-    return -1;
+-  return addr;
+-}
+-
+-uint64
+-sys_sleep(void)
+-{
+-  int n;
+-  uint ticks0;
+-
+-  argint(0, &n);
+-  if(n < 0)
+-    n = 0;
+-  acquire(&tickslock);
+-  ticks0 = ticks;
+-  while(ticks - ticks0 < n){
+-    if(killed(myproc())){
+-      release(&tickslock);
+-      return -1;
+-    }
+-    sleep(&ticks, &tickslock);
+-  }
+-  release(&tickslock);
+-  return 0;
+-}
+-
+-uint64
+-sys_kill(void)
+-{
+-  int pid;
+-
+-  argint(0, &pid);
+-  return kill(pid);
+-}
+-
+-// return how many clock tick interrupts have occurred
+-// since start.
+-uint64
+-sys_uptime(void)
+-{
+-  uint xticks;
+-
+-  acquire(&tickslock);
+-  xticks = ticks;
+-  release(&tickslock);
+-  return xticks;
+-}
++#include "types.h"
++#include "riscv.h"
++#include "defs.h"
++#include "param.h"
++#include "memlayout.h"
++#include "spinlock.h"
++#include "proc.h"
++#include "sysinfo.h"
++
++
++uint64
++sys_exit(void)
++{
++  int n;
++  argint(0, &n);
++  exit(n);
++  return 0;  // not reached
++}
++
++uint64
++sys_getpid(void)
++{
++  return myproc()->pid;
++}
++
++uint64
++sys_fork(void)
++{
++  return fork();
++}
++
++uint64
++sys_wait(void)
++{
++  uint64 p;
++  argaddr(0, &p);
++  return wait(p);
++}
++
++uint64
++sys_sbrk(void)
++{
++  uint64 addr;
++  int n;
++
++  argint(0, &n);
++  addr = myproc()->sz;
++  if(growproc(n) < 0)
++    return -1;
++  return addr;
++}
++
++uint64
++sys_sleep(void)
++{
++  int n;
++  uint ticks0;
++
++  argint(0, &n);
++  if(n < 0)
++    n = 0;
++  acquire(&tickslock);
++  ticks0 = ticks;
++  while(ticks - ticks0 < n){
++    if(killed(myproc())){
++      release(&tickslock);
++      return -1;
++    }
++    sleep(&ticks, &tickslock);
++  }
++  release(&tickslock);
++  return 0;
++}
++
++uint64
++sys_kill(void)
++{
++  int pid;
++
++  argint(0, &pid);
++  return kill(pid);
++}
++
++// return how many clock tick interrupts have occurred
++// since start.
++uint64
++sys_uptime(void)
++{
++  uint xticks;
++
++  acquire(&tickslock);
++  xticks = ticks;
++  release(&tickslock);
++  return xticks;
++}
++
++
++uint64 sys_trace(void)
++{
++    int mask;
++    argint(0, &mask);
++    myproc()->mask = mask;
++    return 0;
++}
++
++
++uint64
++sys_sysinfo(void)
++{
++  uint64 addr;
++  argaddr(0, &addr);
++
++  struct sysinfo info;
++  info.freemem = countMEM();
++  info.nproc = countProc();
++  if (copyout(myproc()->pagetable, addr, (char*)&info, sizeof(info)) < 0)
++  {
++    return -1;
++  }
++  return 0;
++}
+diff --git a/user/user.h b/user/user.h
+index 4d398d5..263cad9 100644
+--- a/user/user.h
++++ b/user/user.h
+@@ -1,41 +1,44 @@
+-struct stat;
+-
+-// system calls
+-int fork(void);
+-int exit(int) __attribute__((noreturn));
+-int wait(int*);
+-int pipe(int*);
+-int write(int, const void*, int);
+-int read(int, void*, int);
+-int close(int);
+-int kill(int);
+-int exec(const char*, char**);
+-int open(const char*, int);
+-int mknod(const char*, short, short);
+-int unlink(const char*);
+-int fstat(int fd, struct stat*);
+-int link(const char*, const char*);
+-int mkdir(const char*);
+-int chdir(const char*);
+-int dup(int);
+-int getpid(void);
+-char* sbrk(int);
+-int sleep(int);
+-int uptime(void);
+-
+-// ulib.c
+-int stat(const char*, struct stat*);
+-char* strcpy(char*, const char*);
+-void *memmove(void*, const void*, int);
+-char* strchr(const char*, char c);
+-int strcmp(const char*, const char*);
+-void fprintf(int, const char*, ...);
+-void printf(const char*, ...);
+-char* gets(char*, int max);
+-uint strlen(const char*);
+-void* memset(void*, int, uint);
+-void* malloc(uint);
+-void free(void*);
+-int atoi(const char*);
+-int memcmp(const void *, const void *, uint);
+-void *memcpy(void *, const void *, uint);
++struct stat;
++
++// system calls
++int fork(void);
++int exit(int) __attribute__((noreturn));
++int wait(int*);
++int pipe(int*);
++int write(int, const void*, int);
++int read(int, void*, int);
++int close(int);
++int kill(int);
++int exec(const char*, char**);
++int open(const char*, int);
++int mknod(const char*, short, short);
++int unlink(const char*);
++int fstat(int fd, struct stat*);
++int link(const char*, const char*);
++int mkdir(const char*);
++int chdir(const char*);
++int dup(int);
++int getpid(void);
++char* sbrk(int);
++int sleep(int);
++int uptime(void);
++int trace(int);
++struct sysinfo;
++int sysinfo(struct sysinfo *);
++
++// ulib.c
++int stat(const char*, struct stat*);
++char* strcpy(char*, const char*);
++void *memmove(void*, const void*, int);
++char* strchr(const char*, char c);
++int strcmp(const char*, const char*);
++void fprintf(int, const char*, ...);
++void printf(const char*, ...);
++char* gets(char*, int max);
++uint strlen(const char*);
++void* memset(void*, int, uint);
++void* malloc(uint);
++void free(void*);
++int atoi(const char*);
++int memcmp(const void *, const void *, uint);
++void *memcpy(void *, const void *, uint);
+diff --git a/user/usys.pl b/user/usys.pl
+index 01e426e..80075d3 100755
+--- a/user/usys.pl
++++ b/user/usys.pl
+@@ -1,38 +1,40 @@
+-#!/usr/bin/perl -w
+-
+-# Generate usys.S, the stubs for syscalls.
+-
+-print "# generated by usys.pl - do not edit\n";
+-
+-print "#include \"kernel/syscall.h\"\n";
+-
+-sub entry {
+-    my $name = shift;
+-    print ".global $name\n";
+-    print "${name}:\n";
+-    print " li a7, SYS_${name}\n";
+-    print " ecall\n";
+-    print " ret\n";
+-}
+-	
+-entry("fork");
+-entry("exit");
+-entry("wait");
+-entry("pipe");
+-entry("read");
+-entry("write");
+-entry("close");
+-entry("kill");
+-entry("exec");
+-entry("open");
+-entry("mknod");
+-entry("unlink");
+-entry("fstat");
+-entry("link");
+-entry("mkdir");
+-entry("chdir");
+-entry("dup");
+-entry("getpid");
+-entry("sbrk");
+-entry("sleep");
+-entry("uptime");
++#!/usr/bin/perl -w
++
++# Generate usys.S, the stubs for syscalls.
++
++print "# generated by usys.pl - do not edit\n";
++
++print "#include \"kernel/syscall.h\"\n";
++
++sub entry {
++    my $name = shift;
++    print ".global $name\n";
++    print "${name}:\n";
++    print " li a7, SYS_${name}\n";
++    print " ecall\n";
++    print " ret\n";
++}
++	
++entry("fork");
++entry("exit");
++entry("wait");
++entry("pipe");
++entry("read");
++entry("write");
++entry("close");
++entry("kill");
++entry("exec");
++entry("open");
++entry("mknod");
++entry("unlink");
++entry("fstat");
++entry("link");
++entry("mkdir");
++entry("chdir");
++entry("dup");
++entry("getpid");
++entry("sbrk");
++entry("sleep");
++entry("uptime");
++entry("trace");
++entry("sysinfo");
+\ No newline at end of file
